@@ -1396,9 +1396,9 @@ set role = excluded.role, is_active = true;`
               <article className="admin-card">
                 <div className="panel-heading">
                   <div>
-                    <h2>Manual Payment Details & QR Codes</h2>
+                    <h2>Manual Payment Details &amp; QR Codes</h2>
                     <p>
-                      These accounts and QR codes appear automatically on every business owner&apos;s Plan &amp; Billing screen.
+                      Enable only the payment channels you want owners to see. Uploaded QR screenshots are automatically detected and zoomed to the QR code.
                     </p>
                   </div>
                 </div>
@@ -1407,173 +1407,224 @@ set role = excluded.role, is_active = true;`
                   <div className="admin-detail-grid">
                     {/* GCash */}
                     <div className="admin-kv" style={{ display: "grid", gap: 8 }}>
-                      <span>GCash Account</span>
-                      <input
-                        className="admin-input"
-                        placeholder="GCash Account Name"
-                        value={billingSettings.gcash_name}
-                        disabled={!canMutate}
-                        onChange={(e) => setBillingSettings((p) => ({ ...p, gcash_name: e.target.value }))}
-                      />
-                      <input
-                        className="admin-input"
-                        placeholder="GCash Mobile Number (e.g. 0917 123 4567)"
-                        value={billingSettings.gcash_number}
-                        disabled={!canMutate}
-                        onChange={(e) => setBillingSettings((p) => ({ ...p, gcash_number: e.target.value }))}
-                      />
-                      {billingSettings.gcash_qr_url && (
-                        <div style={{ display: "grid", gap: 6 }}>
-                          <img
-                            src={billingSettings.gcash_qr_url}
-                            alt="GCash QR"
-                            style={{ width: 150, height: 150, objectFit: "contain", borderRadius: 10, border: "1px solid #E5E7EB", background: "#fff" }}
-                          />
-                          {canMutate && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => setBillingSettings((p) => ({ ...p, gcash_qr_url: "" }))}
-                            >
-                              <Trash2 size={13} data-icon="inline-start" /> Remove GCash QR
-                            </Button>
-                          )}
-                        </div>
-                      )}
-                      {canMutate && (
-                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 13, fontWeight: 600, color: "#FF6B57" }}>
-                          <Upload size={14} />
-                          <span>{uploadingQrChannel === "gcash" ? "Uploading…" : "Upload GCash QR Image"}</span>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <span>GCash</span>
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, cursor: canMutate ? "pointer" : "default" }}>
                           <input
-                            type="file"
-                            accept="image/png,image/jpeg,image/webp"
-                            style={{ display: "none" }}
-                            disabled={uploadingQrChannel !== null}
-                            onChange={(e) => {
-                              const file = e.target.files?.[0] || null
-                              e.target.value = ""
-                              void handleUploadQr("gcash", file)
-                            }}
+                            type="checkbox"
+                            checked={billingSettings.gcash_enabled}
+                            disabled={!canMutate}
+                            onChange={(e) => setBillingSettings((p) => ({ ...p, gcash_enabled: e.target.checked }))}
                           />
+                          Enable GCash
                         </label>
+                      </div>
+                      {billingSettings.gcash_enabled ? (
+                        <>
+                          <input
+                            className="admin-input"
+                            placeholder="GCash Account Name"
+                            value={billingSettings.gcash_name}
+                            disabled={!canMutate}
+                            onChange={(e) => setBillingSettings((p) => ({ ...p, gcash_name: e.target.value }))}
+                          />
+                          <input
+                            className="admin-input"
+                            placeholder="GCash Mobile Number (e.g. 0917 123 4567)"
+                            value={billingSettings.gcash_number}
+                            disabled={!canMutate}
+                            onChange={(e) => setBillingSettings((p) => ({ ...p, gcash_number: e.target.value }))}
+                          />
+                          {billingSettings.gcash_qr_url && (
+                            <div style={{ display: "grid", gap: 6 }}>
+                              <img
+                                src={billingSettings.gcash_qr_url}
+                                alt="GCash QR"
+                                style={{ width: 150, height: 150, objectFit: "contain", borderRadius: 10, border: "1px solid #E5E7EB", background: "#fff" }}
+                              />
+                              {canMutate && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => setBillingSettings((p) => ({ ...p, gcash_qr_url: "" }))}
+                                >
+                                  <Trash2 size={13} data-icon="inline-start" /> Remove GCash QR
+                                </Button>
+                              )}
+                            </div>
+                          )}
+                          {canMutate && (
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 13, fontWeight: 600, color: "#FF6B57" }}>
+                              <Upload size={14} />
+                              <span>{uploadingQrChannel === "gcash" ? "Detecting QR & uploading…" : "Upload GCash QR Image"}</span>
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                style={{ display: "none" }}
+                                disabled={uploadingQrChannel !== null}
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0] || null
+                                  e.target.value = ""
+                                  void handleUploadQr("gcash", file)
+                                }}
+                              />
+                            </label>
+                          )}
+                        </>
+                      ) : (
+                        <small style={{ color: "#78716C" }}>Hidden from owners on Plan &amp; Billing.</small>
                       )}
                     </div>
 
                     {/* Maya */}
                     <div className="admin-kv" style={{ display: "grid", gap: 8 }}>
-                      <span>Maya Account</span>
-                      <input
-                        className="admin-input"
-                        placeholder="Maya Account Name"
-                        value={billingSettings.maya_name}
-                        disabled={!canMutate}
-                        onChange={(e) => setBillingSettings((p) => ({ ...p, maya_name: e.target.value }))}
-                      />
-                      <input
-                        className="admin-input"
-                        placeholder="Maya Mobile Number"
-                        value={billingSettings.maya_number}
-                        disabled={!canMutate}
-                        onChange={(e) => setBillingSettings((p) => ({ ...p, maya_number: e.target.value }))}
-                      />
-                      {billingSettings.maya_qr_url && (
-                        <div style={{ display: "grid", gap: 6 }}>
-                          <img
-                            src={billingSettings.maya_qr_url}
-                            alt="Maya QR"
-                            style={{ width: 150, height: 150, objectFit: "contain", borderRadius: 10, border: "1px solid #E5E7EB", background: "#fff" }}
-                          />
-                          {canMutate && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => setBillingSettings((p) => ({ ...p, maya_qr_url: "" }))}
-                            >
-                              <Trash2 size={13} data-icon="inline-start" /> Remove Maya QR
-                            </Button>
-                          )}
-                        </div>
-                      )}
-                      {canMutate && (
-                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 13, fontWeight: 600, color: "#FF6B57" }}>
-                          <Upload size={14} />
-                          <span>{uploadingQrChannel === "maya" ? "Uploading…" : "Upload Maya QR Image"}</span>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <span>Maya</span>
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, cursor: canMutate ? "pointer" : "default" }}>
                           <input
-                            type="file"
-                            accept="image/png,image/jpeg,image/webp"
-                            style={{ display: "none" }}
-                            disabled={uploadingQrChannel !== null}
-                            onChange={(e) => {
-                              const file = e.target.files?.[0] || null
-                              e.target.value = ""
-                              void handleUploadQr("maya", file)
-                            }}
+                            type="checkbox"
+                            checked={billingSettings.maya_enabled}
+                            disabled={!canMutate}
+                            onChange={(e) => setBillingSettings((p) => ({ ...p, maya_enabled: e.target.checked }))}
                           />
+                          Enable Maya
                         </label>
+                      </div>
+                      {billingSettings.maya_enabled ? (
+                        <>
+                          <input
+                            className="admin-input"
+                            placeholder="Maya Account Name"
+                            value={billingSettings.maya_name}
+                            disabled={!canMutate}
+                            onChange={(e) => setBillingSettings((p) => ({ ...p, maya_name: e.target.value }))}
+                          />
+                          <input
+                            className="admin-input"
+                            placeholder="Maya Mobile Number"
+                            value={billingSettings.maya_number}
+                            disabled={!canMutate}
+                            onChange={(e) => setBillingSettings((p) => ({ ...p, maya_number: e.target.value }))}
+                          />
+                          {billingSettings.maya_qr_url && (
+                            <div style={{ display: "grid", gap: 6 }}>
+                              <img
+                                src={billingSettings.maya_qr_url}
+                                alt="Maya QR"
+                                style={{ width: 150, height: 150, objectFit: "contain", borderRadius: 10, border: "1px solid #E5E7EB", background: "#fff" }}
+                              />
+                              {canMutate && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => setBillingSettings((p) => ({ ...p, maya_qr_url: "" }))}
+                                >
+                                  <Trash2 size={13} data-icon="inline-start" /> Remove Maya QR
+                                </Button>
+                              )}
+                            </div>
+                          )}
+                          {canMutate && (
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 13, fontWeight: 600, color: "#FF6B57" }}>
+                              <Upload size={14} />
+                              <span>{uploadingQrChannel === "maya" ? "Detecting QR & uploading…" : "Upload Maya QR Image"}</span>
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                style={{ display: "none" }}
+                                disabled={uploadingQrChannel !== null}
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0] || null
+                                  e.target.value = ""
+                                  void handleUploadQr("maya", file)
+                                }}
+                              />
+                            </label>
+                          )}
+                        </>
+                      ) : (
+                        <small style={{ color: "#78716C" }}>Hidden from owners on Plan &amp; Billing.</small>
                       )}
                     </div>
 
-                    {/* Bank Transfer */}
+                    {/* QRPh / Bank */}
                     <div className="admin-kv" style={{ display: "grid", gap: 8 }}>
-                      <span>Bank Transfer (InstaPay)</span>
-                      <input
-                        className="admin-input"
-                        placeholder="Bank Name (e.g. BPI, BDO, SeaBank)"
-                        value={billingSettings.bank_name}
-                        disabled={!canMutate}
-                        onChange={(e) => setBillingSettings((p) => ({ ...p, bank_name: e.target.value }))}
-                      />
-                      <input
-                        className="admin-input"
-                        placeholder="Bank Account Name"
-                        value={billingSettings.bank_account_name}
-                        disabled={!canMutate}
-                        onChange={(e) => setBillingSettings((p) => ({ ...p, bank_account_name: e.target.value }))}
-                      />
-                      <input
-                        className="admin-input"
-                        placeholder="Bank Account Number"
-                        value={billingSettings.bank_account_number}
-                        disabled={!canMutate}
-                        onChange={(e) => setBillingSettings((p) => ({ ...p, bank_account_number: e.target.value }))}
-                      />
-                      {billingSettings.bank_qr_url && (
-                        <div style={{ display: "grid", gap: 6 }}>
-                          <img
-                            src={billingSettings.bank_qr_url}
-                            alt="Bank QR"
-                            style={{ width: 150, height: 150, objectFit: "contain", borderRadius: 10, border: "1px solid #E5E7EB", background: "#fff" }}
-                          />
-                          {canMutate && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => setBillingSettings((p) => ({ ...p, bank_qr_url: "" }))}
-                            >
-                              <Trash2 size={13} data-icon="inline-start" /> Remove Bank QR
-                            </Button>
-                          )}
-                        </div>
-                      )}
-                      {canMutate && (
-                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 13, fontWeight: 600, color: "#FF6B57" }}>
-                          <Upload size={14} />
-                          <span>{uploadingQrChannel === "bank" ? "Uploading…" : "Upload Bank QR Image"}</span>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <span>QRPh / Bank</span>
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, cursor: canMutate ? "pointer" : "default" }}>
                           <input
-                            type="file"
-                            accept="image/png,image/jpeg,image/webp"
-                            style={{ display: "none" }}
-                            disabled={uploadingQrChannel !== null}
-                            onChange={(e) => {
-                              const file = e.target.files?.[0] || null
-                              e.target.value = ""
-                              void handleUploadQr("bank", file)
-                            }}
+                            type="checkbox"
+                            checked={billingSettings.bank_enabled}
+                            disabled={!canMutate}
+                            onChange={(e) => setBillingSettings((p) => ({ ...p, bank_enabled: e.target.checked }))}
                           />
+                          Enable QRPh
                         </label>
+                      </div>
+                      {billingSettings.bank_enabled ? (
+                        <>
+                          <input
+                            className="admin-input"
+                            placeholder="Bank / Wallet Name (optional, e.g. BPI, SeaBank)"
+                            value={billingSettings.bank_name}
+                            disabled={!canMutate}
+                            onChange={(e) => setBillingSettings((p) => ({ ...p, bank_name: e.target.value }))}
+                          />
+                          <input
+                            className="admin-input"
+                            placeholder="Account Name"
+                            value={billingSettings.bank_account_name}
+                            disabled={!canMutate}
+                            onChange={(e) => setBillingSettings((p) => ({ ...p, bank_account_name: e.target.value }))}
+                          />
+                          <input
+                            className="admin-input"
+                            placeholder="Account Number"
+                            value={billingSettings.bank_account_number}
+                            disabled={!canMutate}
+                            onChange={(e) => setBillingSettings((p) => ({ ...p, bank_account_number: e.target.value }))}
+                          />
+                          {billingSettings.bank_qr_url && (
+                            <div style={{ display: "grid", gap: 6 }}>
+                              <img
+                                src={billingSettings.bank_qr_url}
+                                alt="QRPh QR"
+                                style={{ width: 150, height: 150, objectFit: "contain", borderRadius: 10, border: "1px solid #E5E7EB", background: "#fff" }}
+                              />
+                              {canMutate && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => setBillingSettings((p) => ({ ...p, bank_qr_url: "" }))}
+                                >
+                                  <Trash2 size={13} data-icon="inline-start" /> Remove QRPh QR
+                                </Button>
+                              )}
+                            </div>
+                          )}
+                          {canMutate && (
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 13, fontWeight: 600, color: "#FF6B57" }}>
+                              <Upload size={14} />
+                              <span>{uploadingQrChannel === "bank" ? "Detecting QR & uploading…" : "Upload QRPh QR Image"}</span>
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                style={{ display: "none" }}
+                                disabled={uploadingQrChannel !== null}
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0] || null
+                                  e.target.value = ""
+                                  void handleUploadQr("bank", file)
+                                }}
+                              />
+                            </label>
+                          )}
+                        </>
+                      ) : (
+                        <small style={{ color: "#78716C" }}>Hidden from owners on Plan &amp; Billing.</small>
                       )}
                     </div>
 

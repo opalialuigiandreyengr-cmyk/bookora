@@ -1,3 +1,4 @@
+import { autoCropQrBlob } from "@/lib/qrCrop"
 import { supabase } from "@/lib/supabase"
 
 export type AdminRole = "super_admin" | "admin" | "support" | "viewer"
@@ -576,12 +577,15 @@ export async function fetchMySubscription(): Promise<OwnerSubscriptionInfo | nul
 }
 
 export type PlatformBillingSettings = {
+  gcash_enabled: boolean
   gcash_name: string
   gcash_number: string
   gcash_qr_url: string
+  maya_enabled: boolean
   maya_name: string
   maya_number: string
   maya_qr_url: string
+  bank_enabled: boolean
   bank_name: string
   bank_account_name: string
   bank_account_number: string
@@ -592,12 +596,15 @@ export type PlatformBillingSettings = {
 }
 
 export const EMPTY_PLATFORM_BILLING_SETTINGS: PlatformBillingSettings = {
+  gcash_enabled: true,
   gcash_name: "",
   gcash_number: "",
   gcash_qr_url: "",
+  maya_enabled: true,
   maya_name: "",
   maya_number: "",
   maya_qr_url: "",
+  bank_enabled: true,
   bank_name: "",
   bank_account_name: "",
   bank_account_number: "",
@@ -617,12 +624,15 @@ export async function fetchPlatformBillingSettings(): Promise<PlatformBillingSet
   if (error || !data) return { ...EMPTY_PLATFORM_BILLING_SETTINGS }
   const row = data as Record<string, unknown>
   return {
+    gcash_enabled: row.gcash_enabled !== false,
     gcash_name: String(row.gcash_name ?? ""),
     gcash_number: String(row.gcash_number ?? ""),
     gcash_qr_url: String(row.gcash_qr_url ?? ""),
+    maya_enabled: row.maya_enabled !== false,
     maya_name: String(row.maya_name ?? ""),
     maya_number: String(row.maya_number ?? ""),
     maya_qr_url: String(row.maya_qr_url ?? ""),
+    bank_enabled: row.bank_enabled !== false,
     bank_name: String(row.bank_name ?? ""),
     bank_account_name: String(row.bank_account_name ?? ""),
     bank_account_number: String(row.bank_account_number ?? ""),
@@ -640,12 +650,15 @@ export async function savePlatformBillingSettings(
   const { data: userData } = await supabase.auth.getUser()
   const payload = {
     id: "default",
+    gcash_enabled: Boolean(settings.gcash_enabled),
     gcash_name: settings.gcash_name.trim(),
     gcash_number: settings.gcash_number.trim(),
     gcash_qr_url: settings.gcash_qr_url.trim(),
+    maya_enabled: Boolean(settings.maya_enabled),
     maya_name: settings.maya_name.trim(),
     maya_number: settings.maya_number.trim(),
     maya_qr_url: settings.maya_qr_url.trim(),
+    bank_enabled: Boolean(settings.bank_enabled),
     bank_name: settings.bank_name.trim(),
     bank_account_name: settings.bank_account_name.trim(),
     bank_account_number: settings.bank_account_number.trim(),
@@ -669,12 +682,13 @@ export async function uploadPlatformBillingQr(
   if (file.size > 5 * 1024 * 1024) {
     throw new Error("QR image must be smaller than 5 MB.")
   }
-  const mime = (file.type || "image/png").toLowerCase()
+  const cropped = await autoCropQrBlob(file)
+  const mime = (cropped.type || file.type || "image/png").toLowerCase()
   const ext = mime.includes("jpeg") || mime.includes("jpg") ? "jpg" : mime.includes("webp") ? "webp" : "png"
   const path = `qr/${channel}-${Date.now()}.${ext}`
   const { error: uploadError } = await supabase.storage
     .from("platform-billing-assets")
-    .upload(path, file, { contentType: mime, upsert: true })
+    .upload(path, cropped, { contentType: mime, upsert: true })
   if (uploadError) throw new Error(uploadError.message)
   const { data: publicData } = supabase.storage.from("platform-billing-assets").getPublicUrl(path)
   return publicData.publicUrl

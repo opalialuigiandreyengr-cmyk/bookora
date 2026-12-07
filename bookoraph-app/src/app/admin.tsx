@@ -231,8 +231,9 @@ export default function AdminScreen() {
       }
       const picked = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        allowsEditing: false,
-        quality: 0.88,
+        allowsEditing: Platform.OS !== 'web',
+        aspect: [1, 1],
+        quality: 0.9,
       });
       const asset = picked.assets?.[0];
       if (picked.canceled || !asset) return;
@@ -251,8 +252,9 @@ export default function AdminScreen() {
       }
       const key =
         channel === 'gcash' ? 'gcash_qr_url' : channel === 'maya' ? 'maya_qr_url' : 'bank_qr_url';
+      const channelLabel = channel === 'gcash' ? 'GCash' : channel === 'maya' ? 'Maya' : 'QRPh';
       setBillingSettings((prev) => ({ ...prev, [key]: res.url! }));
-      Alert.alert('QR uploaded', `${channel.toUpperCase()} QR ready — tap Save payment details to publish.`);
+      Alert.alert('QR uploaded', `${channelLabel} QR zoomed & ready — tap Save payment details to publish.`);
     } catch (err) {
       Alert.alert('Upload failed', err instanceof Error ? err.message : 'Please try again.');
     } finally {
@@ -1065,143 +1067,179 @@ on conflict (lower(email)) do update set role = excluded.role, is_active = true;
 
             {/* Manual Payment Details & QR Codes */}
             <Card style={styles.cardGap}>
-              <Text style={styles.cardTitle}>Manual payment details & QR codes</Text>
+              <Text style={styles.cardTitle}>Manual payment details &amp; QR codes</Text>
               <Text style={styles.mutedSmall}>
-                Shown automatically on every business owner&apos;s Plan &amp; Billing screen.
+                Only enabled options appear on owners&apos; Plan &amp; Billing screen. Uploaded QR screenshots are auto-cropped to the QR code.
               </Text>
 
-              <Text style={styles.sectionCaps}>GCash</Text>
-              <Field
-                label="GCash account name"
-                placeholder="e.g. Juan Dela Cruz"
-                value={billingSettings.gcash_name}
-                onChangeText={(v) => setBillingSettings((p) => ({ ...p, gcash_name: v }))}
-              />
-              <Field
-                label="GCash number"
-                keyboardType="phone-pad"
-                placeholder="e.g. 0917 123 4567"
-                value={billingSettings.gcash_number}
-                onChangeText={(v) => setBillingSettings((p) => ({ ...p, gcash_number: v }))}
-              />
-              {billingSettings.gcash_qr_url ? (
-                <View style={styles.qrPreviewBox}>
-                  <Image
-                    source={{ uri: billingSettings.gcash_qr_url }}
-                    style={styles.qrPreviewImg}
-                    contentFit="contain"
+              <View style={styles.switchRow}>
+                <Text style={styles.sectionCaps}>Enable GCash</Text>
+                <Switch
+                  value={billingSettings.gcash_enabled}
+                  disabled={!canMutate}
+                  onValueChange={(v) => setBillingSettings((p) => ({ ...p, gcash_enabled: v }))}
+                  trackColor={{ false: colors.line, true: colors.coral }}
+                />
+              </View>
+              {billingSettings.gcash_enabled ? (
+                <>
+                  <Field
+                    label="GCash account name"
+                    placeholder="e.g. Juan Dela Cruz"
+                    value={billingSettings.gcash_name}
+                    onChangeText={(v) => setBillingSettings((p) => ({ ...p, gcash_name: v }))}
                   />
+                  <Field
+                    label="GCash number"
+                    keyboardType="phone-pad"
+                    placeholder="e.g. 0917 123 4567"
+                    value={billingSettings.gcash_number}
+                    onChangeText={(v) => setBillingSettings((p) => ({ ...p, gcash_number: v }))}
+                  />
+                  {billingSettings.gcash_qr_url ? (
+                    <View style={styles.qrPreviewBox}>
+                      <Image
+                        source={{ uri: billingSettings.gcash_qr_url }}
+                        style={styles.qrPreviewImg}
+                        contentFit="contain"
+                      />
+                      {canMutate ? (
+                        <Button
+                          label="Remove GCash QR"
+                          icon="trash-outline"
+                          secondary
+                          compact
+                          onPress={() => setBillingSettings((p) => ({ ...p, gcash_qr_url: '' }))}
+                        />
+                      ) : null}
+                    </View>
+                  ) : null}
                   {canMutate ? (
                     <Button
-                      label="Remove GCash QR"
-                      icon="trash-outline"
+                      label={uploadingQrChannel === 'gcash' ? 'Detecting QR & uploading…' : 'Upload GCash QR image'}
+                      icon="qr-code-outline"
                       secondary
                       compact
-                      onPress={() => setBillingSettings((p) => ({ ...p, gcash_qr_url: '' }))}
+                      disabled={uploadingQrChannel !== null}
+                      onPress={() => void handlePickAndUploadQr('gcash')}
                     />
                   ) : null}
-                </View>
-              ) : null}
-              {canMutate ? (
-                <Button
-                  label={uploadingQrChannel === 'gcash' ? 'Uploading GCash QR…' : 'Upload GCash QR image'}
-                  icon="qr-code-outline"
-                  secondary
-                  compact
-                  disabled={uploadingQrChannel !== null}
-                  onPress={() => void handlePickAndUploadQr('gcash')}
-                />
+                </>
               ) : null}
 
-              <Text style={[styles.sectionCaps, { marginTop: 8 }]}>Maya</Text>
-              <Field
-                label="Maya account name"
-                placeholder="e.g. Juan Dela Cruz"
-                value={billingSettings.maya_name}
-                onChangeText={(v) => setBillingSettings((p) => ({ ...p, maya_name: v }))}
-              />
-              <Field
-                label="Maya number"
-                keyboardType="phone-pad"
-                placeholder="e.g. 0917 123 4567"
-                value={billingSettings.maya_number}
-                onChangeText={(v) => setBillingSettings((p) => ({ ...p, maya_number: v }))}
-              />
-              {billingSettings.maya_qr_url ? (
-                <View style={styles.qrPreviewBox}>
-                  <Image
-                    source={{ uri: billingSettings.maya_qr_url }}
-                    style={styles.qrPreviewImg}
-                    contentFit="contain"
+              <View style={[styles.switchRow, { marginTop: 8 }]}>
+                <Text style={styles.sectionCaps}>Enable Maya</Text>
+                <Switch
+                  value={billingSettings.maya_enabled}
+                  disabled={!canMutate}
+                  onValueChange={(v) => setBillingSettings((p) => ({ ...p, maya_enabled: v }))}
+                  trackColor={{ false: colors.line, true: colors.coral }}
+                />
+              </View>
+              {billingSettings.maya_enabled ? (
+                <>
+                  <Field
+                    label="Maya account name"
+                    placeholder="e.g. Juan Dela Cruz"
+                    value={billingSettings.maya_name}
+                    onChangeText={(v) => setBillingSettings((p) => ({ ...p, maya_name: v }))}
                   />
+                  <Field
+                    label="Maya number"
+                    keyboardType="phone-pad"
+                    placeholder="e.g. 0917 123 4567"
+                    value={billingSettings.maya_number}
+                    onChangeText={(v) => setBillingSettings((p) => ({ ...p, maya_number: v }))}
+                  />
+                  {billingSettings.maya_qr_url ? (
+                    <View style={styles.qrPreviewBox}>
+                      <Image
+                        source={{ uri: billingSettings.maya_qr_url }}
+                        style={styles.qrPreviewImg}
+                        contentFit="contain"
+                      />
+                      {canMutate ? (
+                        <Button
+                          label="Remove Maya QR"
+                          icon="trash-outline"
+                          secondary
+                          compact
+                          onPress={() => setBillingSettings((p) => ({ ...p, maya_qr_url: '' }))}
+                        />
+                      ) : null}
+                    </View>
+                  ) : null}
                   {canMutate ? (
                     <Button
-                      label="Remove Maya QR"
-                      icon="trash-outline"
+                      label={uploadingQrChannel === 'maya' ? 'Detecting QR & uploading…' : 'Upload Maya QR image'}
+                      icon="qr-code-outline"
                       secondary
                       compact
-                      onPress={() => setBillingSettings((p) => ({ ...p, maya_qr_url: '' }))}
+                      disabled={uploadingQrChannel !== null}
+                      onPress={() => void handlePickAndUploadQr('maya')}
                     />
                   ) : null}
-                </View>
-              ) : null}
-              {canMutate ? (
-                <Button
-                  label={uploadingQrChannel === 'maya' ? 'Uploading Maya QR…' : 'Upload Maya QR image'}
-                  icon="qr-code-outline"
-                  secondary
-                  compact
-                  disabled={uploadingQrChannel !== null}
-                  onPress={() => void handlePickAndUploadQr('maya')}
-                />
+                </>
               ) : null}
 
-              <Text style={[styles.sectionCaps, { marginTop: 8 }]}>Bank transfer (InstaPay)</Text>
-              <Field
-                label="Bank name"
-                placeholder="e.g. BPI, BDO, UnionBank, SeaBank"
-                value={billingSettings.bank_name}
-                onChangeText={(v) => setBillingSettings((p) => ({ ...p, bank_name: v }))}
-              />
-              <Field
-                label="Bank account name"
-                placeholder="Account holder name"
-                value={billingSettings.bank_account_name}
-                onChangeText={(v) => setBillingSettings((p) => ({ ...p, bank_account_name: v }))}
-              />
-              <Field
-                label="Bank account number"
-                placeholder="Account number"
-                value={billingSettings.bank_account_number}
-                onChangeText={(v) => setBillingSettings((p) => ({ ...p, bank_account_number: v }))}
-              />
-              {billingSettings.bank_qr_url ? (
-                <View style={styles.qrPreviewBox}>
-                  <Image
-                    source={{ uri: billingSettings.bank_qr_url }}
-                    style={styles.qrPreviewImg}
-                    contentFit="contain"
+              <View style={[styles.switchRow, { marginTop: 8 }]}>
+                <Text style={styles.sectionCaps}>Enable QRPh</Text>
+                <Switch
+                  value={billingSettings.bank_enabled}
+                  disabled={!canMutate}
+                  onValueChange={(v) => setBillingSettings((p) => ({ ...p, bank_enabled: v }))}
+                  trackColor={{ false: colors.line, true: colors.coral }}
+                />
+              </View>
+              {billingSettings.bank_enabled ? (
+                <>
+                  <Field
+                    label="Bank / wallet name (optional)"
+                    placeholder="e.g. BPI, BDO, UnionBank, SeaBank"
+                    value={billingSettings.bank_name}
+                    onChangeText={(v) => setBillingSettings((p) => ({ ...p, bank_name: v }))}
                   />
+                  <Field
+                    label="Account name"
+                    placeholder="Account holder name"
+                    value={billingSettings.bank_account_name}
+                    onChangeText={(v) => setBillingSettings((p) => ({ ...p, bank_account_name: v }))}
+                  />
+                  <Field
+                    label="Account number"
+                    placeholder="Account number"
+                    value={billingSettings.bank_account_number}
+                    onChangeText={(v) => setBillingSettings((p) => ({ ...p, bank_account_number: v }))}
+                  />
+                  {billingSettings.bank_qr_url ? (
+                    <View style={styles.qrPreviewBox}>
+                      <Image
+                        source={{ uri: billingSettings.bank_qr_url }}
+                        style={styles.qrPreviewImg}
+                        contentFit="contain"
+                      />
+                      {canMutate ? (
+                        <Button
+                          label="Remove QRPh QR"
+                          icon="trash-outline"
+                          secondary
+                          compact
+                          onPress={() => setBillingSettings((p) => ({ ...p, bank_qr_url: '' }))}
+                        />
+                      ) : null}
+                    </View>
+                  ) : null}
                   {canMutate ? (
                     <Button
-                      label="Remove Bank QR"
-                      icon="trash-outline"
+                      label={uploadingQrChannel === 'bank' ? 'Detecting QR & uploading…' : 'Upload QRPh QR image'}
+                      icon="qr-code-outline"
                       secondary
                       compact
-                      onPress={() => setBillingSettings((p) => ({ ...p, bank_qr_url: '' }))}
+                      disabled={uploadingQrChannel !== null}
+                      onPress={() => void handlePickAndUploadQr('bank')}
                     />
                   ) : null}
-                </View>
-              ) : null}
-              {canMutate ? (
-                <Button
-                  label={uploadingQrChannel === 'bank' ? 'Uploading Bank QR…' : 'Upload Bank QR image'}
-                  icon="qr-code-outline"
-                  secondary
-                  compact
-                  disabled={uploadingQrChannel !== null}
-                  onPress={() => void handlePickAndUploadQr('bank')}
-                />
+                </>
               ) : null}
 
               <Text style={[styles.sectionCaps, { marginTop: 8 }]}>Receipt & support contact</Text>
@@ -2142,6 +2180,13 @@ const styles = StyleSheet.create({
     letterSpacing: 0.9,
     textTransform: 'uppercase',
     paddingHorizontal: 6,
+  },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingVertical: 4,
   },
   qrPreviewBox: {
     alignItems: 'center',

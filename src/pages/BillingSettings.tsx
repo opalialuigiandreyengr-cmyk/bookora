@@ -20,7 +20,7 @@ const formatCurrency = (amount: number) =>
 const MANUAL_CHANNELS = [
   { id: "gcash", label: "GCash" },
   { id: "maya", label: "Maya" },
-  { id: "bank", label: "Bank Transfer (InstaPay)" },
+  { id: "bank", label: "QRPh" },
 ] as const
 
 function buildReference(email: string | undefined, planCode: string, cycle: "monthly" | "annual") {
@@ -67,30 +67,40 @@ export function BillingSettings({ user }: { user: User }) {
       ? selectedPlan.annual_price_php
       : selectedPlan.monthly_price_php
     : 0
+  const enabledChannels = MANUAL_CHANNELS.filter((ch) => {
+    if (ch.id === "gcash") return platformBilling.gcash_enabled
+    if (ch.id === "maya") return platformBilling.maya_enabled
+    return platformBilling.bank_enabled
+  })
+  const effectiveChannel = enabledChannels.some((c) => c.id === selectedChannel)
+    ? selectedChannel
+    : (enabledChannels[0]?.id ?? null)
   const selectedChannelLabel =
-    MANUAL_CHANNELS.find((c) => c.id === selectedChannel)?.label || "GCash"
+    enabledChannels.find((c) => c.id === effectiveChannel)?.label || "Manual Transfer"
   const referenceCode = selectedPlan ? buildReference(user.email, selectedPlan.code, billingCycle) : ""
   const activeAccount =
-    selectedChannel === "gcash"
+    effectiveChannel === "gcash"
       ? {
           bankLabel: "",
           name: platformBilling.gcash_name,
           number: platformBilling.gcash_number,
           qrUrl: platformBilling.gcash_qr_url,
         }
-      : selectedChannel === "maya"
+      : effectiveChannel === "maya"
         ? {
             bankLabel: "",
             name: platformBilling.maya_name,
             number: platformBilling.maya_number,
             qrUrl: platformBilling.maya_qr_url,
           }
-        : {
-            bankLabel: platformBilling.bank_name,
-            name: platformBilling.bank_account_name,
-            number: platformBilling.bank_account_number,
-            qrUrl: platformBilling.bank_qr_url,
-          }
+        : effectiveChannel === "bank"
+          ? {
+              bankLabel: platformBilling.bank_name,
+              name: platformBilling.bank_account_name,
+              number: platformBilling.bank_account_number,
+              qrUrl: platformBilling.bank_qr_url,
+            }
+          : { bankLabel: "", name: "", number: "", qrUrl: "" }
 
   const handleCopyDetails = async () => {
     if (!selectedPlan) return
@@ -170,83 +180,53 @@ export function BillingSettings({ user }: { user: User }) {
           <div className="panel-heading">
             <div>
               <h2>
-                Manual Payment · {selectedPlan.name} ({billingCycle === "annual" ? "Annual" : "Monthly"})
+                {selectedPlan.name} ({billingCycle === "annual" ? "Annual" : "Monthly"}) · {formatCurrency(selectedPrice)}
               </h2>
-              <p>Send the exact plan amount below with ₱0 gateway fee and share your receipt with Bookora PH support.</p>
+              <p>Ref: <strong>{referenceCode}</strong> · ₱0 gateway fee</p>
             </div>
             <Button type="button" variant="outline" size="sm" onClick={() => setSelectedPlan(null)}>
               Close
             </Button>
           </div>
 
-          <div className="admin-detail-grid" style={{ marginTop: 12 }}>
-            <div className="admin-kv">
-              <span>Exact Amount Due</span>
-              <strong>{formatCurrency(selectedPrice)}</strong>
-            </div>
-            <div className="admin-kv">
-              <span>Reference Code</span>
-              <strong>{referenceCode}</strong>
-            </div>
-            <div className="admin-kv">
-              <span>Account Email</span>
-              <strong>{user.email || "—"}</strong>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14 }}>
-            {MANUAL_CHANNELS.map((ch) => (
-              <Button
-                key={ch.id}
-                type="button"
-                variant={selectedChannel === ch.id ? "default" : "outline"}
-                size="sm"
-                onClick={() => setSelectedChannel(ch.id)}
-              >
-                <Wallet size={14} data-icon="inline-start" />
-                {ch.label}
-              </Button>
-            ))}
-          </div>
-
-          {(activeAccount.name || activeAccount.number || activeAccount.qrUrl) && (
-            <div
-              style={{
-                marginTop: 14,
-                padding: 14,
-                borderRadius: 12,
-                border: "1px solid #E5E7EB",
-                background: "#FAFAFB",
-                display: "flex",
-                flexWrap: "wrap",
-                gap: 16,
-                alignItems: "center",
-              }}
-            >
-              {activeAccount.qrUrl && (
-                <img
-                  src={activeAccount.qrUrl}
-                  alt={`${selectedChannelLabel} QR`}
-                  style={{
-                    width: 170,
-                    height: 170,
-                    objectFit: "contain",
-                    borderRadius: 10,
-                    border: "1px solid #E5E7EB",
-                    background: "#FFFFFF",
-                  }}
-                />
+          {enabledChannels.length > 0 ? (
+            <>
+              {enabledChannels.length > 1 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
+                  {enabledChannels.map((ch) => (
+                    <Button
+                      key={ch.id}
+                      type="button"
+                      variant={effectiveChannel === ch.id ? "default" : "outline"}
+                      size="sm"
+                      onClick={() => setSelectedChannel(ch.id)}
+                    >
+                      <Wallet size={14} data-icon="inline-start" />
+                      {ch.label}
+                    </Button>
+                  ))}
+                </div>
               )}
-              <div style={{ display: "grid", gap: 6, flex: 1, minWidth: 200 }}>
+
+              <div
+                style={{
+                  marginTop: 16,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: 6,
+                  textAlign: "center",
+                }}
+              >
                 {activeAccount.bankLabel && (
                   <small style={{ fontWeight: 700, color: "#64748B", textTransform: "uppercase" }}>
                     {activeAccount.bankLabel}
                   </small>
                 )}
-                {activeAccount.name && <strong style={{ fontSize: 15 }}>{activeAccount.name}</strong>}
+                {activeAccount.name && <strong style={{ fontSize: 16 }}>{activeAccount.name}</strong>}
                 {activeAccount.number && (
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                    <code style={{ fontSize: 15, fontWeight: 700 }}>{activeAccount.number}</code>
+                    <code style={{ fontSize: 16, fontWeight: 800 }}>{activeAccount.number}</code>
                     <Button
                       type="button"
                       variant="outline"
@@ -260,27 +240,40 @@ export function BillingSettings({ user }: { user: User }) {
                     </Button>
                   </div>
                 )}
+                {activeAccount.qrUrl && (
+                  <img
+                    src={activeAccount.qrUrl}
+                    alt={`${selectedChannelLabel} QR`}
+                    style={{
+                      width: 230,
+                      height: 230,
+                      objectFit: "contain",
+                      borderRadius: 10,
+                      marginTop: 6,
+                      background: "#FFFFFF",
+                    }}
+                  />
+                )}
+                {!activeAccount.name && !activeAccount.number && !activeAccount.qrUrl && (
+                  <p className="admin-muted">
+                    Contact Bookora PH support for the latest {selectedChannelLabel} details.
+                  </p>
+                )}
               </div>
-            </div>
+            </>
+          ) : (
+            <p className="admin-muted" style={{ marginTop: 12 }}>
+              No payment channels are enabled yet. Please contact Bookora PH support.
+            </p>
           )}
 
-          <ol style={{ margin: "14px 0", paddingLeft: 18, fontSize: 13.5, lineHeight: 1.7, color: "#475569" }}>
-            <li>
-              Transfer exactly <strong>{formatCurrency(selectedPrice)}</strong> via{" "}
-              <strong>{selectedChannelLabel}</strong>
-              {activeAccount.number ? ` (${activeAccount.number})` : ""}.
-            </li>
-            <li>
-              Include reference <strong>{referenceCode}</strong> in your transfer note or message.
-            </li>
-            <li>
-              Send your payment screenshot
-              {platformBilling.support_contact ? ` to ${platformBilling.support_contact}` : " to Bookora PH support"}.{" "}
-              {platformBilling.instructions || "Once verified, your plan updates here automatically."}
-            </li>
-          </ol>
+          <p style={{ margin: "14px 0 12px", fontSize: 13, color: "#475569", textAlign: "center" }}>
+            Send your receipt
+            {platformBilling.support_contact ? ` to ${platformBilling.support_contact}` : " to Bookora PH support"}
+            {platformBilling.instructions ? `. ${platformBilling.instructions}` : "."}
+          </p>
 
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8 }}>
             <Button type="button" onClick={() => void handleCopyDetails()}>
               <Copy size={14} data-icon="inline-start" />
               Copy Payment Details

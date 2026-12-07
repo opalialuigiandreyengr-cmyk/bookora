@@ -49,10 +49,10 @@ const formatDate = (value: Date | string | null | undefined) => {
   return parsed.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' });
 };
 
-const CHANNEL_ICONS: Record<(typeof MANUAL_BILLING_CHANNELS)[number]['id'], 'wallet-outline' | 'phone-portrait-outline' | 'business-outline'> = {
+const CHANNEL_ICONS: Record<(typeof MANUAL_BILLING_CHANNELS)[number]['id'], 'wallet-outline' | 'phone-portrait-outline' | 'qr-code-outline'> = {
   gcash: 'wallet-outline',
   maya: 'phone-portrait-outline',
-  bank: 'business-outline',
+  bank: 'qr-code-outline',
 };
 
 export default function BillingScreen() {
@@ -153,11 +153,25 @@ export default function BillingScreen() {
       : selectedPlan.monthly_price_php
     : 0;
 
+  const enabledChannels = useMemo(
+    () =>
+      MANUAL_BILLING_CHANNELS.filter((ch) => {
+        if (ch.id === 'gcash') return platformBilling.gcash_enabled;
+        if (ch.id === 'maya') return platformBilling.maya_enabled;
+        return platformBilling.bank_enabled;
+      }),
+    [platformBilling.bank_enabled, platformBilling.gcash_enabled, platformBilling.maya_enabled]
+  );
+
+  const effectiveChannelId = enabledChannels.some((c) => c.id === selectedChannel)
+    ? selectedChannel
+    : (enabledChannels[0]?.id ?? null);
+
   const activeChannelObj =
-    MANUAL_BILLING_CHANNELS.find((c) => c.id === selectedChannel) || MANUAL_BILLING_CHANNELS[0];
+    enabledChannels.find((c) => c.id === effectiveChannelId) ?? null;
 
   const activeAccountDetails = useMemo(() => {
-    if (selectedChannel === 'gcash') {
+    if (effectiveChannelId === 'gcash') {
       return {
         bankLabel: '',
         name: platformBilling.gcash_name,
@@ -165,7 +179,7 @@ export default function BillingScreen() {
         qrUrl: platformBilling.gcash_qr_url,
       };
     }
-    if (selectedChannel === 'maya') {
+    if (effectiveChannelId === 'maya') {
       return {
         bankLabel: '',
         name: platformBilling.maya_name,
@@ -173,16 +187,19 @@ export default function BillingScreen() {
         qrUrl: platformBilling.maya_qr_url,
       };
     }
-    return {
-      bankLabel: platformBilling.bank_name,
-      name: platformBilling.bank_account_name,
-      number: platformBilling.bank_account_number,
-      qrUrl: platformBilling.bank_qr_url,
-    };
-  }, [platformBilling, selectedChannel]);
+    if (effectiveChannelId === 'bank') {
+      return {
+        bankLabel: platformBilling.bank_name,
+        name: platformBilling.bank_account_name,
+        number: platformBilling.bank_account_number,
+        qrUrl: platformBilling.bank_qr_url,
+      };
+    }
+    return { bankLabel: '', name: '', number: '', qrUrl: '' };
+  }, [effectiveChannelId, platformBilling]);
 
   const copyAccountNumber = async () => {
-    if (!activeAccountDetails.number) return;
+    if (!activeAccountDetails.number || !activeChannelObj) return;
     try {
       if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
         await navigator.clipboard.writeText(activeAccountDetails.number);
@@ -213,7 +230,7 @@ export default function BillingScreen() {
       planCode: selectedPlan.code,
       billingCycle: cycle,
       amountPhp: selectedPrice,
-      methodLabel: activeChannelObj.label,
+      methodLabel: activeChannelObj?.label || 'Manual Transfer',
     });
     try {
       if (mode === 'copy' && Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -491,140 +508,91 @@ export default function BillingScreen() {
 
           {selectedPlan && (
             <ScrollView contentContainerStyle={styles.modalScroll} showsVerticalScrollIndicator={false}>
-              <Card style={styles.checkoutSummary}>
-                <Text style={styles.mutedSmall}>Bookora PH · Manual Settlement</Text>
-                <Text style={styles.checkoutPlanTitle}>{selectedPlan.name} Plan</Text>
-                <Text style={styles.checkoutAmount}>{formatCurrency(selectedPrice)}</Text>
-                <Text style={styles.mutedSmall}>
-                  Exact amount · ₱0 gateway fee · Billed {cycle === 'annual' ? 'annually' : 'monthly'}
+              {/* Compact flat header — no stacked cards */}
+              <View style={styles.flatSummary}>
+                <Text style={styles.checkoutPlanTitle}>
+                  {selectedPlan.name} · {cycle === 'annual' ? 'Annual' : 'Monthly'}
                 </Text>
-              </Card>
+                <Text style={styles.checkoutAmount}>{formatCurrency(selectedPrice)}</Text>
+                <Text style={styles.flatRefText}>Ref: {paymentReference}</Text>
+              </View>
 
-              <NativeListGroup title="Payment details">
-                <NativeListRow
-                  first
-                  icon="layers-outline"
-                  iconBg={colors.coralSoft}
-                  iconColor={colors.coral}
-                  title="Plan"
-                  value={`${selectedPlan.name} (${cycle === 'annual' ? 'Annual' : 'Monthly'})`}
-                  chevron={false}
-                />
-                <NativeListRow
-                  icon="cash-outline"
-                  iconBg={colors.mint}
-                  iconColor={colors.success}
-                  title="Exact amount due"
-                  value={formatCurrency(selectedPrice)}
-                  chevron={false}
-                />
-                <NativeListRow
-                  icon="pricetag-outline"
-                  iconBg={colors.sky}
-                  iconColor={colors.skyInk}
-                  title="Reference code"
-                  value={paymentReference}
-                  chevron={false}
-                />
-              </NativeListGroup>
+              {/* Enabled payment options */}
+              {enabledChannels.length > 0 ? (
+                <>
+                  {enabledChannels.length > 1 ? (
+                    <View style={styles.channelsRow}>
+                      {enabledChannels.map((ch) => {
+                        const active = ch.id === effectiveChannelId;
+                        return (
+                          <Pressable
+                            key={ch.id}
+                            onPress={() => setSelectedChannel(ch.id)}
+                            style={({ pressed }) => [
+                              styles.channelPill,
+                              active && styles.channelPillActive,
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Ionicons
+                              name={CHANNEL_ICONS[ch.id]}
+                              size={14}
+                              color={active ? colors.coral : colors.ink}
+                            />
+                            <Text style={[styles.channelText, active && styles.channelTextActive]}>
+                              {ch.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ) : null}
 
-              <Card style={styles.cardGap}>
-                <Text style={styles.cardTitle}>Choose transfer method</Text>
-                <View style={styles.channelsRow}>
-                  {MANUAL_BILLING_CHANNELS.map((ch) => {
-                    const active = ch.id === selectedChannel;
-                    return (
-                      <Pressable
-                        key={ch.id}
-                        onPress={() => setSelectedChannel(ch.id)}
-                        style={({ pressed }) => [
-                          styles.channelPill,
-                          active && styles.channelPillActive,
-                          pressed && styles.pressed,
-                        ]}
-                      >
-                        <Ionicons
-                          name={CHANNEL_ICONS[ch.id]}
-                          size={14}
-                          color={active ? colors.coral : colors.ink}
-                        />
-                        <Text style={[styles.channelText, active && styles.channelTextActive]}>
-                          {ch.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-                <Text style={styles.mutedSmall}>{activeChannelObj.note}</Text>
-
-                {activeAccountDetails.name || activeAccountDetails.number || activeAccountDetails.qrUrl ? (
-                  <View style={styles.accountBox}>
+                  {/* Flat Name -> Number -> Zoomed QR */}
+                  <View style={styles.flatPaymentBlock}>
                     {activeAccountDetails.bankLabel ? (
                       <Text style={styles.accountBankLabel}>{activeAccountDetails.bankLabel}</Text>
                     ) : null}
                     {activeAccountDetails.name ? (
-                      <Text style={styles.accountName}>{activeAccountDetails.name}</Text>
+                      <Text style={styles.flatAccountName}>{activeAccountDetails.name}</Text>
                     ) : null}
                     {activeAccountDetails.number ? (
                       <Pressable
                         onPress={() => void copyAccountNumber()}
-                        style={({ pressed }) => [styles.accountNumberRow, pressed && styles.pressed]}
+                        style={({ pressed }) => [styles.flatNumberRow, pressed && styles.pressed]}
                       >
-                        <Text style={styles.accountNumber}>{activeAccountDetails.number}</Text>
+                        <Text style={styles.flatAccountNumber}>{activeAccountDetails.number}</Text>
                         <Ionicons name="copy-outline" size={16} color={colors.coral} />
                       </Pressable>
                     ) : null}
                     {activeAccountDetails.qrUrl ? (
-                      <View style={styles.qrBox}>
-                        <Image
-                          source={{ uri: activeAccountDetails.qrUrl }}
-                          style={styles.qrImage}
-                          contentFit="contain"
-                        />
-                        <Text style={styles.mutedSmall}>Scan QR code to pay {formatCurrency(selectedPrice)}</Text>
-                      </View>
+                      <Image
+                        source={{ uri: activeAccountDetails.qrUrl }}
+                        style={styles.qrImage}
+                        contentFit="contain"
+                      />
+                    ) : null}
+                    {!activeAccountDetails.name &&
+                    !activeAccountDetails.number &&
+                    !activeAccountDetails.qrUrl ? (
+                      <Text style={styles.flatHint}>
+                        Contact Bookora PH support for the latest {activeChannelObj?.label} details.
+                      </Text>
                     ) : null}
                   </View>
-                ) : (
-                  <Text style={styles.mutedSmall}>
-                    Contact Bookora PH support to get the latest {activeChannelObj.label} transfer details.
-                  </Text>
-                )}
-              </Card>
+                </>
+              ) : (
+                <Text style={styles.flatHint}>
+                  No payment channels are enabled yet. Please contact Bookora PH support.
+                </Text>
+              )}
 
-              <Card style={styles.cardGap}>
-                <Text style={styles.cardTitle}>How to activate your plan</Text>
-                <View style={styles.stepRow}>
-                  <View style={styles.stepDot}><Text style={styles.stepDotText}>1</Text></View>
-                  <Text style={styles.stepText}>
-                    Transfer exactly {formatCurrency(selectedPrice)} via {activeChannelObj.label}
-                    {activeAccountDetails.number ? ` (${activeAccountDetails.number})` : ''}.
-                  </Text>
-                </View>
-                <View style={styles.stepRow}>
-                  <View style={styles.stepDot}><Text style={styles.stepDotText}>2</Text></View>
-                  <Text style={styles.stepText}>
-                    Copy your payment details below and send it with your transfer screenshot
-                    {platformBilling.support_contact ? ` to ${platformBilling.support_contact}` : ' to Bookora PH support'}.
-                  </Text>
-                </View>
-                <View style={styles.stepRow}>
-                  <View style={styles.stepDot}><Text style={styles.stepDotText}>3</Text></View>
-                  <Text style={styles.stepText}>
-                    {platformBilling.instructions ||
-                      'Once confirmed, your subscription updates automatically — tap Refresh anytime to check.'}
-                  </Text>
-                </View>
-                {/^https?:\/\//i.test(platformBilling.support_contact || '') ? (
-                  <Button
-                    label="Open support link to send receipt"
-                    icon="open-outline"
-                    secondary
-                    compact
-                    onPress={() => void openExternalLink(platformBilling.support_contact)}
-                  />
-                ) : null}
-              </Card>
+              {/* Compact receipt note */}
+              <Text style={styles.flatHint}>
+                Send your receipt
+                {platformBilling.support_contact ? ` to ${platformBilling.support_contact}` : ' to Bookora PH support'}
+                {platformBilling.instructions ? `. ${platformBilling.instructions}` : '.'}
+              </Text>
 
               <View style={styles.checkoutActions}>
                 <Button
@@ -632,12 +600,21 @@ export default function BillingScreen() {
                   icon={copiedRef ? 'checkmark-circle-outline' : 'copy-outline'}
                   onPress={() => void copyOrShareDetails('copy')}
                 />
-                <Button
-                  label="Share details to send receipt"
-                  icon="share-outline"
-                  secondary
-                  onPress={() => void copyOrShareDetails('share')}
-                />
+                {/^https?:\/\//i.test(platformBilling.support_contact || '') ? (
+                  <Button
+                    label="Open support link"
+                    icon="open-outline"
+                    secondary
+                    onPress={() => void openExternalLink(platformBilling.support_contact)}
+                  />
+                ) : (
+                  <Button
+                    label="Share details"
+                    icon="share-outline"
+                    secondary
+                    onPress={() => void copyOrShareDetails('share')}
+                  />
+                )}
               </View>
             </ScrollView>
           )}
@@ -741,18 +718,23 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
   },
   drawerTitle: { color: colors.ink, fontSize: 17, fontWeight: '700' },
-  modalScroll: { padding: space.lg, gap: space.md, paddingBottom: 60 },
-  checkoutSummary: { alignItems: 'center', gap: 4, paddingVertical: 18 },
-  checkoutPlanTitle: { color: colors.ink, fontSize: 20, fontWeight: '800' },
-  checkoutAmount: { color: colors.coral, fontSize: 32, fontWeight: '800', marginTop: 4 },
-  cardGap: { gap: 10 },
-  cardTitle: { color: colors.ink, fontSize: 15, fontWeight: '700' },
-  channelsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  modalScroll: { padding: space.lg, gap: 14, paddingBottom: 48 },
+  flatSummary: {
+    alignItems: 'center',
+    gap: 2,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.line,
+  },
+  checkoutPlanTitle: { color: colors.muted, fontSize: 13, fontWeight: '700' },
+  checkoutAmount: { color: colors.coral, fontSize: 30, fontWeight: '800' },
+  flatRefText: { color: colors.muted, fontSize: 12, fontWeight: '600', marginTop: 2 },
+  channelsRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 },
   channelPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: radius.pill,
     borderWidth: 1,
@@ -763,29 +745,12 @@ const styles = StyleSheet.create({
     borderColor: colors.coral,
     backgroundColor: colors.coralSoft,
   },
-  channelText: { color: colors.ink, fontSize: 12, fontWeight: '600' },
+  channelText: { color: colors.ink, fontSize: 13, fontWeight: '600' },
   channelTextActive: { color: colors.coral, fontWeight: '700' },
-  stepRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  stepDot: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: colors.coralSoft,
+  flatPaymentBlock: {
     alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 1,
-  },
-  stepDotText: { color: colors.coral, fontSize: 11, fontWeight: '800' },
-  stepText: { flex: 1, color: colors.ink, fontSize: 13, lineHeight: 19 },
-  checkoutActions: { gap: 10 },
-  accountBox: {
-    marginTop: 4,
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: '#FAFAFB',
     gap: 6,
+    paddingVertical: 4,
   },
   accountBankLabel: {
     fontSize: 11,
@@ -794,29 +759,16 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.6,
   },
-  accountName: { fontSize: 14, fontWeight: '700', color: colors.ink },
-  accountNumberRow: {
+  flatAccountName: { fontSize: 16, fontWeight: '700', color: colors.ink, textAlign: 'center' },
+  flatNumberRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: 10,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: colors.line,
-  },
-  accountNumber: { fontSize: 15, fontWeight: '800', color: colors.ink },
-  qrBox: {
-    alignItems: 'center',
     gap: 6,
-    marginTop: 6,
-    padding: 10,
-    borderRadius: 12,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: colors.line,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
   },
-  qrImage: { width: 210, height: 210, borderRadius: 8 },
+  flatAccountNumber: { fontSize: 17, fontWeight: '800', color: colors.ink, letterSpacing: 0.3 },
+  qrImage: { width: 248, height: 248, marginTop: 6, borderRadius: 10, backgroundColor: '#FFFFFF' },
+  flatHint: { color: colors.muted, fontSize: 12.5, lineHeight: 18, textAlign: 'center' },
+  checkoutActions: { gap: 10, marginTop: 4 },
 });
