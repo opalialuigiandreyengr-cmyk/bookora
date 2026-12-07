@@ -36,7 +36,11 @@ interface AppointmentOverviewSheetProps {
   clients: Client[];
   onClose: () => void;
   onUpdateStatus: (id: string, status: AppointmentStatus, noShowReason?: string) => Promise<string | null>;
-  onUpdateAppointment: (id: string, updates: Partial<Appointment>) => Promise<string | null>;
+  onUpdateAppointment: (
+    id: string,
+    updates: Partial<Appointment>,
+    options?: { allowOutsideHours?: boolean }
+  ) => Promise<string | null>;
   onUpdateFinalAmount: (id: string, amount: number, note: string, sendEmail?: boolean) => Promise<string | null>;
   onCollectPayment: (
     appointment: Appointment,
@@ -1146,7 +1150,7 @@ export function AppointmentOverviewSheet({
             status: draft.status,
             peg_image_path: draft.peg_image_path,
             payment_receipt_path: draft.payment_receipt_path,
-          });
+          }, { allowOutsideHours: Boolean(draft.allow_outside_hours) });
           if (err) {
             Alert.alert('Error', err);
             return false;

@@ -15,6 +15,7 @@ type SchedulingContext = {
   blockEvents: BlockTimeEvent[];
   services?: Service[];
   excludeAppointmentId?: string;
+  allowOutsideHours?: boolean;
   now?: Date;
 };
 
@@ -92,10 +93,17 @@ function timeOffApplies(rule: TimeOffRule, targetDate: string) {
   return targetDay >= startDay && targetDay <= startDay + durationDays;
 }
 
-export function getDateBookingError(dateKey: string, profile: BusinessProfile, now = new Date()) {
+export function getDateBookingError(
+  dateKey: string,
+  profile: BusinessProfile,
+  now = new Date(),
+  options?: { allowOutsideHours?: boolean }
+) {
   if (!parseDateKey(dateKey)) return 'Choose a valid appointment date.';
   const today = manilaDateKey(now);
   if (dateKey < today) return 'Appointments cannot be created in the past.';
+
+  if (options?.allowOutsideHours) return null;
 
   const maxDays = Math.max(1, Number(profile.booking_max_days) || 60);
   const daysAhead = dateDifferenceDays(today, dateKey);
@@ -114,14 +122,25 @@ export function getDateBookingError(dateKey: string, profile: BusinessProfile, n
   return null;
 }
 
-export function buildTimeSlots(dateKey: string, profile: BusinessProfile) {
-  const dateError = getDateBookingError(dateKey, profile);
+export function buildTimeSlots(
+  dateKey: string,
+  profile: BusinessProfile,
+  options?: { allowOutsideHours?: boolean }
+) {
+  const dateError = getDateBookingError(dateKey, profile, new Date(), options);
   if (dateError) return [];
+  const step = Math.max(5, Number(profile.booking_slot_size_minutes) || 30);
+  if (options?.allowOutsideHours) {
+    const start = 6 * 60; // 6:00 AM
+    const end = 23 * 60 + 30; // 11:30 PM
+    const slots: string[] = [];
+    for (let minute = start; minute <= end; minute += step) slots.push(formatClockMinutes(minute));
+    return slots;
+  }
   const hours = profile.business_hours.find((item) => item.day === dayName(dateKey));
   const start = parseClockMinutes(hours?.start || '09:00');
   const end = parseClockMinutes(hours?.end || '17:00');
   if (start == null || end == null || end <= start) return [];
-  const step = Math.max(5, Number(profile.booking_slot_size_minutes) || 30);
   const slots: string[] = [];
   for (let minute = start; minute < end; minute += step) slots.push(formatClockMinutes(minute));
   return slots;
@@ -136,8 +155,18 @@ export function resolveAppointmentServices(serviceNames: string, services: Servi
 }
 
 export function validateAppointmentSchedule(draft: AppointmentDraft, context: SchedulingContext) {
-  const { businessProfile, appointments, blockEvents, services = [], excludeAppointmentId, now = new Date() } = context;
-  const dateError = getDateBookingError(draft.appointment_date, businessProfile, now);
+  const {
+    businessProfile,
+    appointments,
+    blockEvents,
+    services = [],
+    excludeAppointmentId,
+    allowOutsideHours = false,
+    now = new Date(),
+  } = context;
+  const dateError = getDateBookingError(draft.appointment_date, businessProfile, now, {
+    allowOutsideHours,
+  });
   if (dateError) return dateError;
 
   const start = parseClockMinutes(draft.appointment_time);
@@ -149,55 +178,57 @@ export function validateAppointmentSchedule(draft: AppointmentDraft, context: Sc
   const occupiedEnd = serviceEnd + buffer;
   if (occupiedEnd > 24 * 60) return 'This appointment would end after midnight.';
 
-  const appointmentInstant = new Date(
-    `${draft.appointment_date}T${String(Math.floor(start / 60)).padStart(2, '0')}:${String(start % 60).padStart(2, '0')}:00${MANILA_OFFSET}`
-  );
-  const minNoticeHours = Math.max(0, Number(businessProfile.booking_min_notice_hours) || 0);
-  if (appointmentInstant.getTime() < now.getTime() + minNoticeHours * 3_600_000) {
-    return `Appointments need at least ${minNoticeHours} hour${minNoticeHours === 1 ? '' : 's'} notice.`;
-  }
-
-  const weekday = dayName(draft.appointment_date);
-  const hours = businessProfile.business_hours.find((item) => item.day === weekday);
-  const open = parseClockMinutes(hours?.start || '');
-  const close = parseClockMinutes(hours?.end || '');
-  if (open == null || close == null || start < open || occupiedEnd > close) {
-    return `Choose a time within ${hours?.start || 'business hours'}–${hours?.end || ''}.`;
-  }
-
-  const selectedServices = resolveAppointmentServices(draft.service_names, services);
-  for (const service of selectedServices) {
-    const serviceHours = service.service_hours?.[weekday];
-    if (!serviceHours) continue;
-    const serviceOpen = parseClockMinutes(serviceHours.start);
-    const serviceClose = parseClockMinutes(serviceHours.end);
-    if (!serviceHours.open || serviceOpen == null || serviceClose == null || start < serviceOpen || serviceEnd > serviceClose) {
-      return `${service.name} is not available at this time.`;
+  if (!allowOutsideHours) {
+    const appointmentInstant = new Date(
+      `${draft.appointment_date}T${String(Math.floor(start / 60)).padStart(2, '0')}:${String(start % 60).padStart(2, '0')}:00${MANILA_OFFSET}`
+    );
+    const minNoticeHours = Math.max(0, Number(businessProfile.booking_min_notice_hours) || 0);
+    if (appointmentInstant.getTime() < now.getTime() + minNoticeHours * 3_600_000) {
+      return `Appointments need at least ${minNoticeHours} hour${minNoticeHours === 1 ? '' : 's'} notice.`;
     }
+
+    const weekday = dayName(draft.appointment_date);
+    const hours = businessProfile.business_hours.find((item) => item.day === weekday);
+    const open = parseClockMinutes(hours?.start || '');
+    const close = parseClockMinutes(hours?.end || '');
+    if (open == null || close == null || start < open || occupiedEnd > close) {
+      return `Choose a time within ${hours?.start || 'business hours'}–${hours?.end || ''}.`;
+    }
+
+    const selectedServices = resolveAppointmentServices(draft.service_names, services);
+    for (const service of selectedServices) {
+      const serviceHours = service.service_hours?.[weekday];
+      if (!serviceHours) continue;
+      const serviceOpen = parseClockMinutes(serviceHours.start);
+      const serviceClose = parseClockMinutes(serviceHours.end);
+      if (!serviceHours.open || serviceOpen == null || serviceClose == null || start < serviceOpen || serviceEnd > serviceClose) {
+        return `${service.name} is not available at this time.`;
+      }
+    }
+
+    const breakConflict = (businessProfile.availability_breaks[weekday] || []).find((window) => {
+      const breakStart = parseClockMinutes(window.start);
+      const breakEnd = parseClockMinutes(window.end);
+      return breakStart != null && breakEnd != null && overlaps(start, occupiedEnd, breakStart, breakEnd);
+    });
+    if (breakConflict) return `This time overlaps the ${breakConflict.start}–${breakConflict.end} break.`;
+
+    const timeOffConflict = businessProfile.time_off.find((rule) => {
+      if (!timeOffApplies(rule, draft.appointment_date)) return false;
+      if (rule.allDay) return true;
+      const ruleStart = parseClockMinutes(rule.startTime);
+      const ruleEnd = parseClockMinutes(rule.endTime);
+      return ruleStart != null && ruleEnd != null && overlaps(start, occupiedEnd, ruleStart, ruleEnd);
+    });
+    if (timeOffConflict) return `${timeOffConflict.title || 'Time off'} blocks this time.`;
+
+    const blockConflict = blockEvents.find((event) => {
+      if (event.event_date !== draft.appointment_date) return false;
+      const eventStart = parseClockMinutes(event.start_time);
+      return eventStart != null && overlaps(start, occupiedEnd, eventStart, eventStart + Math.max(5, event.duration_minutes));
+    });
+    if (blockConflict) return `${blockConflict.title || 'Blocked time'} overlaps this appointment.`;
   }
-
-  const breakConflict = (businessProfile.availability_breaks[weekday] || []).find((window) => {
-    const breakStart = parseClockMinutes(window.start);
-    const breakEnd = parseClockMinutes(window.end);
-    return breakStart != null && breakEnd != null && overlaps(start, occupiedEnd, breakStart, breakEnd);
-  });
-  if (breakConflict) return `This time overlaps the ${breakConflict.start}–${breakConflict.end} break.`;
-
-  const timeOffConflict = businessProfile.time_off.find((rule) => {
-    if (!timeOffApplies(rule, draft.appointment_date)) return false;
-    if (rule.allDay) return true;
-    const ruleStart = parseClockMinutes(rule.startTime);
-    const ruleEnd = parseClockMinutes(rule.endTime);
-    return ruleStart != null && ruleEnd != null && overlaps(start, occupiedEnd, ruleStart, ruleEnd);
-  });
-  if (timeOffConflict) return `${timeOffConflict.title || 'Time off'} blocks this time.`;
-
-  const blockConflict = blockEvents.find((event) => {
-    if (event.event_date !== draft.appointment_date) return false;
-    const eventStart = parseClockMinutes(event.start_time);
-    return eventStart != null && overlaps(start, occupiedEnd, eventStart, eventStart + Math.max(5, event.duration_minutes));
-  });
-  if (blockConflict) return `${blockConflict.title || 'Blocked time'} overlaps this appointment.`;
 
   const appointmentConflict = appointments.find((appointment) => {
     if (

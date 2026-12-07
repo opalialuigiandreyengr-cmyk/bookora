@@ -284,10 +284,17 @@ type AppContextValue = {
   updatePaymentStatus: (id: string, status: Payment['status']) => Promise<string | null>;
   retryPayment: (id: string) => Promise<string | null>;
   // Appointments
-  addAppointment: (appointment: NewAppointment) => Promise<AppointmentCreateResult>;
+  addAppointment: (
+    appointment: NewAppointment,
+    options?: { allowOutsideHours?: boolean }
+  ) => Promise<AppointmentCreateResult>;
   updateAppointmentStatus: (id: string, status: AppointmentStatus, noShowReason?: string) => Promise<string | null>;
   bulkUpdateAppointmentStatus: (ids: string[], status: AppointmentStatus) => Promise<string | null>;
-  updateAppointment: (id: string, updates: Partial<Appointment>) => Promise<string | null>;
+  updateAppointment: (
+    id: string,
+    updates: Partial<Appointment>,
+    options?: { allowOutsideHours?: boolean }
+  ) => Promise<string | null>;
   updateAppointmentFinalAmount: (id: string, amount: number, note: string, sendEmail?: boolean) => Promise<string | null>;
   collectPayment: (appointment: Appointment, payment: { amount: number; method: string; note: string }) => Promise<string | null>;
   deleteAppointment: (id: string) => Promise<string | null>;
@@ -1043,7 +1050,10 @@ export function AppProvider({ children }: PropsWithChildren) {
   };
 
   // --- Appointments ---
-  const addAppointment = async (draft: NewAppointment) => {
+  const addAppointment = async (
+    draft: NewAppointment,
+    options?: { allowOutsideHours?: boolean }
+  ) => {
     if (!supabase || !businessId) {
       return { appointment: null, error: 'You must be signed in to add an appointment.' };
     }
@@ -1059,6 +1069,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       appointments,
       blockEvents,
       services,
+      allowOutsideHours: Boolean(options?.allowOutsideHours),
     });
     if (scheduleError) return { appointment: null, error: scheduleError };
     const { data, error: saveError } = await supabase
@@ -1110,7 +1121,11 @@ export function AppProvider({ children }: PropsWithChildren) {
     return null;
   };
 
-  const updateAppointment = async (id: string, updates: Partial<Appointment>) => {
+  const updateAppointment = async (
+    id: string,
+    updates: Partial<Appointment>,
+    options?: { allowOutsideHours?: boolean }
+  ) => {
     if (!supabase || !businessId) return 'You must be signed in to update an appointment.';
     const currentAppointment = appointments.find((item) => item.id === id);
     if (!currentAppointment) return 'This appointment is no longer available.';
@@ -1128,6 +1143,7 @@ export function AppProvider({ children }: PropsWithChildren) {
         blockEvents,
         services,
         excludeAppointmentId: id,
+        allowOutsideHours: Boolean(options?.allowOutsideHours),
       });
       if (scheduleError) return scheduleError;
     }

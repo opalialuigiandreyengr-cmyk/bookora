@@ -56,11 +56,59 @@ export type SubscriptionBillingAlert = {
   message: string;
   ctaLabel: string;
   dueDateIso: string | null;
-  pendingInvoiceUrl: string | null;
 };
+
+export const MANUAL_BILLING_CHANNELS = [
+  { id: 'gcash', label: 'GCash', note: 'Instant e-wallet transfer' },
+  { id: 'maya', label: 'Maya', note: 'Instant e-wallet transfer' },
+  { id: 'bank', label: 'Bank Transfer (InstaPay)', note: 'BPI, BDO, UnionBank, SeaBank & more' },
+] as const;
 
 const formatPhp = (amount: number) =>
   `₱${Number(amount || 0).toLocaleString('en-PH', { maximumFractionDigits: 0 })}`;
+
+export function buildManualPaymentReference(params: {
+  businessName?: string;
+  email?: string;
+  planCode: string;
+  billingCycle: 'monthly' | 'annual';
+}): string {
+  const rawSlug = (params.businessName || params.email?.split('@')[0] || 'OWNER')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '')
+    .slice(0, 10);
+  const plan = params.planCode.toUpperCase();
+  const cycle = params.billingCycle === 'annual' ? 'YR' : 'MO';
+  return `BK-${plan}-${cycle}-${rawSlug || 'OWNER'}`;
+}
+
+export function buildManualPaymentMessage(params: {
+  businessName?: string;
+  email?: string;
+  planName: string;
+  planCode: string;
+  billingCycle: 'monthly' | 'annual';
+  amountPhp: number;
+  methodLabel?: string;
+}): string {
+  const ref = buildManualPaymentReference({
+    businessName: params.businessName,
+    email: params.email,
+    planCode: params.planCode,
+    billingCycle: params.billingCycle,
+  });
+  return [
+    'Bookora PH Subscription Payment',
+    `Reference: ${ref}`,
+    `Business: ${params.businessName || 'My Business'}`,
+    `Account Email: ${params.email || '—'}`,
+    `Plan: ${params.planName} (${params.billingCycle === 'annual' ? 'Annual' : 'Monthly'})`,
+    `Amount: ${formatPhp(params.amountPhp)}`,
+    params.methodLabel ? `Method: ${params.methodLabel}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
 
 export function computeNextDueDate(sub: OwnerSubscriptionInfo | null): Date | null {
   if (!sub) return null;
@@ -80,48 +128,19 @@ export function computeNextDueDate(sub: OwnerSubscriptionInfo | null): Date | nu
   return null;
 }
 
-export function calculateCustomerCheckoutPricing(baseAmountPhp: number): {
-  basePhp: number;
-  feePhp: number;
-  totalPhp: number;
-} {
-  const basePhp = Math.max(0, Math.round(Number(baseAmountPhp || 0)));
-  if (basePhp <= 0) return { basePhp: 0, feePhp: 0, totalPhp: 0 };
-  // Covers ~7% card/intl/subscription + 1% PH bank payout + ~PHP 30 ($0.50 fixed)
-  const totalPhp = Math.ceil((basePhp + 30) / 0.92);
-  return {
-    basePhp,
-    feePhp: Math.max(0, totalPhp - basePhp),
-    totalPhp,
-  };
-}
-
 export function getSubscriptionBillingAlert(
   sub: OwnerSubscriptionInfo | null,
-  sessions: SubscriptionCheckoutSession[] = []
+  _sessions: SubscriptionCheckoutSession[] = []
 ): SubscriptionBillingAlert | null {
   if (!sub) return null;
-
-  const pendingSession = sessions.find((s) => s.status === 'pending' && s.xendit_invoice_url);
-  if (pendingSession) {
-    return {
-      level: 'warning',
-      title: 'Pending subscription payment',
-      message: `Complete your ${formatPhp(pendingSession.amount_php)} ${pendingSession.target_plan_code.toUpperCase()} checkout to activate your upgrade.`,
-      ctaLabel: 'Complete payment',
-      dueDateIso: null,
-      pendingInvoiceUrl: pendingSession.xendit_invoice_url,
-    };
-  }
 
   if (sub.status === 'past_due' || sub.status === 'expired') {
     return {
       level: 'urgent',
-      title: 'Monthly payment overdue',
-      message: `Your ${sub.plan_name} plan (${formatPhp(sub.amount_php)}/mo) needs settlement to keep all features active.`,
-      ctaLabel: 'Settle payment',
+      title: 'Subscription payment overdue',
+      message: `Your ${sub.plan_name} plan (${formatPhp(sub.amount_php)}/${sub.billing_cycle === 'annual' ? 'yr' : 'mo'}) needs manual settlement to keep all features active.`,
+      ctaLabel: 'View payment steps',
       dueDateIso: sub.current_period_end,
-      pendingInvoiceUrl: sub.xendit_latest_invoice_url,
     };
   }
 
@@ -132,21 +151,19 @@ export function getSubscriptionBillingAlert(
     if (diffDays <= 0) {
       return {
         level: 'urgent',
-        title: 'Monthly payment due today',
-        message: `Settle ${formatPhp(sub.amount_php)} for your ${sub.plan_name} monthly subscription to continue uninterrupted.`,
-        ctaLabel: 'Settle payment',
+        title: 'Subscription payment due today',
+        message: `Settle ${formatPhp(sub.amount_php)} via GCash, Maya, or Bank Transfer to continue your ${sub.plan_name} plan uninterrupted.`,
+        ctaLabel: 'Pay manually',
         dueDateIso: nextDue.toISOString(),
-        pendingInvoiceUrl: null,
       };
     }
     if (diffDays <= 5) {
       return {
         level: 'warning',
         title: `Renewal due in ${diffDays} day${diffDays === 1 ? '' : 's'}`,
-        message: `Your ${sub.plan_name} monthly plan (${formatPhp(sub.amount_php)}) renews on ${nextDue.toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })}.`,
+        message: `Your ${sub.plan_name} plan (${formatPhp(sub.amount_php)}) renews on ${nextDue.toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })}.`,
         ctaLabel: 'Settle early',
         dueDateIso: nextDue.toISOString(),
-        pendingInvoiceUrl: null,
       };
     }
   }
@@ -158,10 +175,9 @@ export function getSubscriptionBillingAlert(
       return {
         level: 'info',
         title: diffDays <= 0 ? 'Trial ended' : `Trial ends in ${diffDays} day${diffDays === 1 ? '' : 's'}`,
-        message: `Settle your ${sub.plan_name} monthly subscription (${formatPhp(sub.amount_php)}/mo) to continue uninterrupted.`,
-        ctaLabel: 'Settle payment',
+        message: `Settle your ${sub.plan_name} subscription (${formatPhp(sub.amount_php)}/mo) via manual transfer to continue uninterrupted.`,
+        ctaLabel: 'Pay manually',
         dueDateIso: sub.trial_ends_at,
-        pendingInvoiceUrl: null,
       };
     }
   }
@@ -234,7 +250,7 @@ export async function fetchMyCheckoutSessions(businessId: string): Promise<Subsc
     business_id: String(row.business_id),
     target_plan_code: String(row.target_plan_code),
     billing_cycle: row.billing_cycle === 'annual' ? 'annual' : 'monthly',
-    provider: String(row.provider ?? 'xendit'),
+    provider: String(row.provider ?? 'manual'),
     external_id: String(row.external_id),
     xendit_invoice_id: row.xendit_invoice_id ? String(row.xendit_invoice_id) : null,
     xendit_invoice_url: row.xendit_invoice_url ? String(row.xendit_invoice_url) : null,
@@ -246,160 +262,4 @@ export async function fetchMyCheckoutSessions(businessId: string): Promise<Subsc
     paid_at: row.paid_at ? String(row.paid_at) : null,
     created_at: String(row.created_at),
   }));
-}
-
-async function parseFunctionError(error: unknown): Promise<{ message: string; configured: boolean }> {
-  const errObj = error as { message?: string; context?: { json?: () => Promise<Record<string, unknown>>; status?: number } } | null;
-  let parsedMessage = '';
-  let configuredFromBody: boolean | undefined;
-
-  try {
-    const ctx = errObj?.context;
-    if (ctx && typeof ctx.json === 'function') {
-      const body = await ctx.json();
-      if (typeof body?.error === 'string' && body.error.trim()) {
-        parsedMessage = body.error.trim();
-      }
-      if (typeof body?.configured === 'boolean') {
-        configuredFromBody = body.configured;
-      } else if (typeof body?.xendit_configured === 'boolean') {
-        configuredFromBody = body.xendit_configured;
-      }
-    }
-  } catch {
-    // Ignore non-JSON error context
-  }
-
-  const msg = parsedMessage || errObj?.message || 'Lemon Squeezy checkout is not configured yet.';
-  const lower = msg.toLowerCase();
-  const status = errObj?.context?.status;
-  const notConfigured =
-    configuredFromBody === false ||
-    status === 503 ||
-    lower.includes('503') ||
-    lower.includes('not configured') ||
-    lower.includes('not enabled') ||
-    lower.includes('lemonsqueezy_api_key') ||
-    lower.includes('edge function returned');
-
-  return {
-    message: msg,
-    configured: configuredFromBody !== undefined ? configuredFromBody : !notConfigured,
-  };
-}
-
-export async function createSubscriptionCheckout(params: {
-  planCode: string;
-  billingCycle: 'monthly' | 'annual';
-  redirectUrl: string;
-}): Promise<{
-  ok: boolean;
-  configured: boolean;
-  checkoutUrl: string | null;
-  externalId: string | null;
-  error: string | null;
-}> {
-  if (!supabase) {
-    return { ok: false, configured: false, checkoutUrl: null, externalId: null, error: 'Supabase is not configured.' };
-  }
-  const { data, error } = await supabase.functions.invoke('lemonsqueezy-create-checkout', {
-    body: {
-      action: 'create',
-      plan_code: params.planCode,
-      billing_cycle: params.billingCycle,
-      success_redirect_url: params.redirectUrl,
-    },
-  });
-  if (error) {
-    const parsed = await parseFunctionError(error);
-    return {
-      ok: false,
-      configured: parsed.configured,
-      checkoutUrl: null,
-      externalId: null,
-      error: parsed.message,
-    };
-  }
-  if (data?.configured === false) {
-    return {
-      ok: false,
-      configured: false,
-      checkoutUrl: null,
-      externalId: null,
-      error: String(data?.error || 'Lemon Squeezy checkout is not yet enabled.'),
-    };
-  }
-  const url = data?.checkout_url || data?.invoice_url;
-  return {
-    ok: Boolean(url),
-    configured: true,
-    checkoutUrl: url ? String(url) : null,
-    externalId: data?.external_id ? String(data.external_id) : null,
-    error: url ? null : 'No checkout URL returned.',
-  };
-}
-
-export async function verifySubscriptionCheckout(params?: {
-  externalId?: string;
-}): Promise<{
-  ok: boolean;
-  verified: boolean;
-  status: 'none' | 'pending' | 'paid' | 'expired' | 'failed';
-  configured: boolean;
-  checkoutUrl: string | null;
-  externalId: string | null;
-  message: string | null;
-  error: string | null;
-}> {
-  if (!supabase) {
-    return {
-      ok: false,
-      verified: false,
-      status: 'none',
-      configured: false,
-      checkoutUrl: null,
-      externalId: null,
-      message: null,
-      error: 'Supabase is not configured.',
-    };
-  }
-  const { data, error } = await supabase.functions.invoke('lemonsqueezy-create-checkout', {
-    body: {
-      action: 'verify',
-      external_id: params?.externalId || undefined,
-    },
-  });
-  if (error) {
-    const parsed = await parseFunctionError(error);
-    return {
-      ok: false,
-      verified: false,
-      status: 'pending',
-      configured: parsed.configured,
-      checkoutUrl: null,
-      externalId: null,
-      message: null,
-      error: parsed.message,
-    };
-  }
-  const payload = (data || {}) as {
-    ok?: boolean;
-    verified?: boolean;
-    status?: 'none' | 'pending' | 'paid' | 'expired' | 'failed';
-    configured?: boolean;
-    checkout_url?: string;
-    invoice_url?: string;
-    external_id?: string;
-    message?: string;
-  };
-  return {
-    ok: payload.ok !== false,
-    verified: Boolean(payload.verified),
-    status: payload.status || 'pending',
-    configured: payload.configured !== false,
-    checkoutUrl: payload.checkout_url || payload.invoice_url || null,
-    externalId: payload.external_id || null,
-    message: payload.message || null,
-    error: null,
-  };
 }

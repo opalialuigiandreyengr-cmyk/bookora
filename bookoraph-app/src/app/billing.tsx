@@ -1,13 +1,12 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import * as WebBrowser from 'expo-web-browser';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   Modal,
   Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   View,
 } from 'react-native';
@@ -24,14 +23,13 @@ import {
   StatusBadge,
 } from '@/components/ui';
 import {
-  calculateCustomerCheckoutPricing,
+  buildManualPaymentMessage,
+  buildManualPaymentReference,
   computeNextDueDate,
-  createSubscriptionCheckout,
-  verifySubscriptionCheckout,
+  MANUAL_BILLING_CHANNELS,
   type PublicSubscriptionPlan,
   type SubscriptionCheckoutSession,
 } from '@/lib/billing';
-import { openExternalLink } from '@/lib/external-links';
 import { goBackOrReplace } from '@/lib/navigation';
 import { useApp } from '@/providers/app-provider';
 import { colors, radius, space } from '@/theme';
@@ -46,16 +44,16 @@ const formatDate = (value: Date | string | null | undefined) => {
   return parsed.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' });
 };
 
-const PAYMENT_CHANNELS = [
-  { label: 'Google Pay', icon: 'logo-google' as const },
-  { label: 'Apple Pay', icon: 'logo-apple' as const },
-  { label: 'GCash / Maya Card', icon: 'wallet-outline' as const },
-  { label: 'Visa / Mastercard', icon: 'card-outline' as const },
-  { label: 'PayPal', icon: 'cash-outline' as const },
-];
+const CHANNEL_ICONS: Record<(typeof MANUAL_BILLING_CHANNELS)[number]['id'], 'wallet-outline' | 'phone-portrait-outline' | 'business-outline'> = {
+  gcash: 'wallet-outline',
+  maya: 'phone-portrait-outline',
+  bank: 'business-outline',
+};
 
 export default function BillingScreen() {
   const {
+    session,
+    businessName,
     subscription,
     subscriptionPlans,
     checkoutSessions,
@@ -65,12 +63,10 @@ export default function BillingScreen() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [cycle, setCycle] = useState<'monthly' | 'annual'>('monthly');
-  const [checkoutPlan, setCheckoutPlan] = useState<PublicSubscriptionPlan | null>(null);
-  const [creatingCheckout, setCreatingCheckout] = useState(false);
-  const [verifyingPayment, setVerifyingPayment] = useState(false);
-  const [activeInvoiceUrl, setActiveInvoiceUrl] = useState<string | null>(null);
-  const [activeExternalId, setActiveExternalId] = useState<string | null>(null);
-  const [checkoutError, setCheckoutError] = useState('');
+  const [selectedPlan, setSelectedPlan] = useState<PublicSubscriptionPlan | null>(null);
+  const [selectedChannel, setSelectedChannel] =
+    useState<(typeof MANUAL_BILLING_CHANNELS)[number]['id']>('gcash');
+  const [copiedRef, setCopiedRef] = useState(false);
 
   const plansToShow = useMemo<PublicSubscriptionPlan[]>(() => {
     if (subscriptionPlans.length > 0) return subscriptionPlans;
@@ -125,132 +121,59 @@ export default function BillingScreen() {
   };
 
   const openPaymentSheet = (plan: PublicSubscriptionPlan) => {
-    setCheckoutPlan(plan);
-    setActiveInvoiceUrl(null);
-    setActiveExternalId(null);
-    setCheckoutError('');
+    setSelectedPlan(plan);
+    setCopiedRef(false);
   };
 
-  const handleVerifyPayment = useCallback(
-    async (externalId?: string, silentPending = false) => {
-      setVerifyingPayment(true);
-      setCheckoutError('');
-      try {
-        const res = await verifySubscriptionCheckout(externalId ? { externalId } : undefined);
-        if (!res.ok) {
-          if (!silentPending) {
-            setCheckoutError(res.error || 'Could not verify payment status yet.');
-          }
-          return;
-        }
-        if (res.verified || res.status === 'paid') {
-          await refreshSubscription();
-          setCheckoutPlan(null);
-          setActiveInvoiceUrl(null);
-          setActiveExternalId(null);
-          Alert.alert('Payment confirmed', res.message || 'Your subscription is now active.');
-          return;
-        }
-        if (res.status === 'expired' || res.status === 'failed') {
-          await refreshSubscription();
-          setActiveInvoiceUrl(null);
-          setCheckoutError(res.message || `Checkout ${res.status}. Please create a new payment session.`);
-          return;
-        }
-        if (!silentPending) {
-          Alert.alert('Still pending', res.message || 'Waiting for payment confirmation.');
-        }
-      } finally {
-        setVerifyingPayment(false);
-      }
-    },
-    [refreshSubscription]
-  );
+  const selectedPrice = selectedPlan
+    ? cycle === 'annual'
+      ? selectedPlan.annual_price_php
+      : selectedPlan.monthly_price_php
+    : 0;
 
-  useEffect(() => {
-    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const checkoutStatus = params.get('checkout_status') || params.get('xendit_status');
-    const externalId = params.get('external_id') || undefined;
-    if (!checkoutStatus) return;
+  const activeChannelObj =
+    MANUAL_BILLING_CHANNELS.find((c) => c.id === selectedChannel) || MANUAL_BILLING_CHANNELS[0];
 
-    const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
-    window.history.replaceState({}, '', cleanUrl);
+  const paymentReference = selectedPlan
+    ? buildManualPaymentReference({
+        businessName,
+        email: session?.user?.email,
+        planCode: selectedPlan.code,
+        billingCycle: cycle,
+      })
+    : '';
 
-    if (checkoutStatus === 'failed') {
-      Alert.alert('Payment not completed', 'The checkout was cancelled or failed. You can try again anytime.');
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      void handleVerifyPayment(externalId, false);
-    }, 150);
-    return () => clearTimeout(timer);
-  }, [handleVerifyPayment]);
-
-  const handlePayWithGateway = async () => {
-    if (!checkoutPlan) return;
-    setCreatingCheckout(true);
-    setCheckoutError('');
-    const redirectUrl =
-      Platform.OS === 'web' && typeof window !== 'undefined'
-        ? `${window.location.origin}/app/billing`
-        : 'https://bookoraph.com/app/billing';
-
-    const result = await createSubscriptionCheckout({
-      planCode: checkoutPlan.code,
+  const copyOrShareDetails = async (mode: 'copy' | 'share') => {
+    if (!selectedPlan) return;
+    const message = buildManualPaymentMessage({
+      businessName,
+      email: session?.user?.email,
+      planName: selectedPlan.name,
+      planCode: selectedPlan.code,
       billingCycle: cycle,
-      redirectUrl,
+      amountPhp: selectedPrice,
+      methodLabel: activeChannelObj.label,
     });
-    setCreatingCheckout(false);
-
-    if (!result.ok || !result.checkoutUrl) {
-      setCheckoutError(
-        result.configured
-          ? result.error || 'Could not start checkout session.'
-          : 'Lemon Squeezy keys are not enabled yet. Configure LEMONSQUEEZY_API_KEY, LEMONSQUEEZY_STORE_ID, and LEMONSQUEEZY_MONTHLY_VARIANT_ID in Supabase Edge Function secrets.'
-      );
-      return;
-    }
-
-    setActiveInvoiceUrl(result.checkoutUrl);
-    setActiveExternalId(result.externalId);
-    await refreshSubscription();
-
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      window.location.assign(result.checkoutUrl);
-      return;
-    }
     try {
-      await WebBrowser.openBrowserAsync(result.checkoutUrl);
-      await handleVerifyPayment(result.externalId || undefined, true);
-      await refreshSubscription();
-    } catch {
-      await openExternalLink(result.checkoutUrl);
-    }
-  };
-
-  const handleSessionPress = async (sessionRow: SubscriptionCheckoutSession) => {
-    if (sessionRow.status === 'pending' && sessionRow.xendit_invoice_url) {
-      if (Platform.OS === 'web' && typeof window !== 'undefined') {
-        window.location.assign(sessionRow.xendit_invoice_url);
+      if (mode === 'copy' && Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(message);
+        setCopiedRef(true);
+        Alert.alert('Copied', 'Payment details copied! Send this along with your transfer receipt.');
         return;
       }
-      await openExternalLink(sessionRow.xendit_invoice_url);
-      return;
+      await Share.share({ message, title: 'Bookora PH Subscription Payment' });
+      setCopiedRef(true);
+    } catch {
+      Alert.alert('Payment details', message);
     }
+  };
+
+  const handleSessionPress = (sessionRow: SubscriptionCheckoutSession) => {
     Alert.alert(
       `${sessionRow.target_plan_code.toUpperCase()} (${sessionRow.billing_cycle})`,
       `Amount: ${formatCurrency(sessionRow.amount_php)}\nStatus: ${sessionRow.status}\nDate: ${formatDate(sessionRow.paid_at || sessionRow.created_at)}`
     );
   };
-
-  const checkoutPrice = checkoutPlan
-    ? cycle === 'annual'
-      ? checkoutPlan.annual_price_php
-      : checkoutPlan.monthly_price_php
-    : 0;
-  const checkoutPricing = calculateCustomerCheckoutPricing(checkoutPrice);
 
   return (
     <View style={styles.root}>
@@ -277,7 +200,7 @@ export default function BillingScreen() {
           </View>
         }
       >
-        {/* Monthly Billing Notification Banner */}
+        {/* Billing Notification Banner */}
         {subscriptionAlert ? (
           <Card
             style={[
@@ -305,14 +228,10 @@ export default function BillingScreen() {
             </View>
             <Button
               label={subscriptionAlert.ctaLabel}
-              icon="card-outline"
+              icon="wallet-outline"
               compact
               onPress={() => {
-                if (subscriptionAlert.pendingInvoiceUrl) {
-                  void openExternalLink(subscriptionAlert.pendingInvoiceUrl);
-                } else if (currentPlanObj) {
-                  openPaymentSheet(currentPlanObj);
-                }
+                if (currentPlanObj) openPaymentSheet(currentPlanObj);
               }}
             />
           </Card>
@@ -330,27 +249,43 @@ export default function BillingScreen() {
 
           <View style={styles.currentMetaGrid}>
             <View style={styles.currentMetaBox}>
-              <Text style={styles.mutedSmall}>Monthly rate</Text>
+              <Text style={styles.mutedSmall}>Rate</Text>
               <Text style={styles.currentMetaVal}>
                 {formatCurrency(subscription?.amount_php ?? currentPlanObj?.monthly_price_php ?? 249)}
                 <Text style={styles.mutedSmall}>/{subscription?.billing_cycle === 'annual' ? 'yr' : 'mo'}</Text>
               </Text>
             </View>
             <View style={styles.currentMetaBox}>
-              <Text style={styles.mutedSmall}>Next billing date</Text>
-              <Text style={styles.currentMetaVal}>{nextDue ? formatDate(nextDue) : 'Monthly cycle'}</Text>
+              <Text style={styles.mutedSmall}>Billing method</Text>
+              <Text style={styles.currentMetaVal}>Manual (₱0 fee)</Text>
             </View>
           </View>
 
-          {Number(subscription?.amount_php ?? currentPlanObj?.monthly_price_php ?? 0) > 0 && currentPlanObj ? (
+          <View style={styles.currentMetaBox}>
+            <Text style={styles.mutedSmall}>Next billing date</Text>
+            <Text style={styles.currentMetaVal}>{nextDue ? formatDate(nextDue) : 'Monthly cycle'}</Text>
+          </View>
+
+          <View style={styles.currentActionRow}>
+            {Number(subscription?.amount_php ?? currentPlanObj?.monthly_price_php ?? 0) > 0 && currentPlanObj ? (
+              <View style={{ flex: 1 }}>
+                <Button
+                  label="Settle manually"
+                  icon="wallet-outline"
+                  compact
+                  onPress={() => openPaymentSheet(currentPlanObj)}
+                />
+              </View>
+            ) : null}
             <Button
-              label="Settle monthly payment"
-              icon="card-outline"
+              label={refreshing ? 'Refreshing…' : 'Refresh'}
+              icon="refresh-outline"
               secondary
               compact
-              onPress={() => openPaymentSheet(currentPlanObj)}
+              disabled={refreshing}
+              onPress={() => void onRefresh()}
             />
-          ) : null}
+          </View>
         </Card>
 
         {/* Billing Cycle Switch */}
@@ -415,8 +350,8 @@ export default function BillingScreen() {
                     <Button label="Current plan" icon="checkmark" secondary compact disabled onPress={() => {}} />
                   ) : (
                     <Button
-                      label="Renew / pay monthly"
-                      icon="card-outline"
+                      label="Renew / pay manually"
+                      icon="wallet-outline"
                       secondary
                       compact
                       onPress={() => openPaymentSheet(plan)}
@@ -425,7 +360,7 @@ export default function BillingScreen() {
                 ) : isFree ? (
                   <Button
                     label="Free tier"
-                    icon="sparkles-outline"
+                    icon="checkmark-circle-outline"
                     secondary
                     compact
                     disabled
@@ -444,11 +379,13 @@ export default function BillingScreen() {
           })}
         </View>
 
-        {/* Payment & Invoice History */}
+        {/* Payment History */}
         <NativeListGroup title="Payment history">
           {checkoutSessions.length === 0 ? (
             <View style={{ padding: space.lg }}>
-              <Text style={styles.mutedSmall}>No payment receipts yet.</Text>
+              <Text style={styles.mutedSmall}>
+                Payments confirmed by Bookora PH appear here once activated.
+              </Text>
             </View>
           ) : (
             checkoutSessions.map((row, idx) => (
@@ -461,150 +398,140 @@ export default function BillingScreen() {
                 title={`${row.target_plan_code.toUpperCase()} · ${formatCurrency(row.amount_php)}`}
                 subtitle={`${row.billing_cycle} · ${formatDate(row.paid_at || row.created_at)}`}
                 badge={row.status}
-                chevron={row.status === 'pending' && Boolean(row.xendit_invoice_url)}
-                onPress={() => void handleSessionPress(row)}
+                chevron={false}
+                onPress={() => handleSessionPress(row)}
               />
             ))
-          )}
-          {checkoutSessions.some((s) => s.status === 'pending') && (
-            <View style={{ padding: space.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line }}>
-              <Button
-                label={verifyingPayment ? 'Checking payment…' : 'Verify pending payment'}
-                icon="refresh-outline"
-                secondary
-                disabled={verifyingPayment}
-                onPress={() => {
-                  const latestPending = checkoutSessions.find((s) => s.status === 'pending');
-                  void handleVerifyPayment(latestPending?.external_id, false);
-                }}
-              />
-            </View>
           )}
         </NativeListGroup>
       </Screen>
 
-      {/* Subscription Checkout Sheet */}
+      {/* Manual Subscription Payment Sheet */}
       <Modal
-        visible={Boolean(checkoutPlan)}
+        visible={Boolean(selectedPlan)}
         animationType="slide"
         presentationStyle="pageSheet"
-        onRequestClose={() => setCheckoutPlan(null)}
+        onRequestClose={() => setSelectedPlan(null)}
       >
         <SafeAreaView style={styles.modalSafe}>
           <View style={styles.drawerNav}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Back"
-              onPress={() => setCheckoutPlan(null)}
+              onPress={() => setSelectedPlan(null)}
               hitSlop={8}
               style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
             >
               <Ionicons name="chevron-back" size={22} color={colors.ink} />
             </Pressable>
-            <Text style={styles.drawerTitle}>Subscription payment</Text>
+            <Text style={styles.drawerTitle}>Manual payment</Text>
             <View style={styles.headerSpacer} />
           </View>
 
-          {checkoutPlan && (
+          {selectedPlan && (
             <ScrollView contentContainerStyle={styles.modalScroll} showsVerticalScrollIndicator={false}>
               <Card style={styles.checkoutSummary}>
-                <Text style={styles.mutedSmall}>Bookora PH subscription</Text>
-                <Text style={styles.checkoutPlanTitle}>{checkoutPlan.name} Plan</Text>
-                <Text style={styles.checkoutAmount}>{formatCurrency(checkoutPricing.totalPhp)}</Text>
+                <Text style={styles.mutedSmall}>Bookora PH · Manual Settlement</Text>
+                <Text style={styles.checkoutPlanTitle}>{selectedPlan.name} Plan</Text>
+                <Text style={styles.checkoutAmount}>{formatCurrency(selectedPrice)}</Text>
                 <Text style={styles.mutedSmall}>
-                  {formatCurrency(checkoutPricing.basePhp)} plan + {formatCurrency(checkoutPricing.feePhp)} processing fee · Billed{' '}
-                  {cycle === 'annual' ? 'annually' : 'every month'}
+                  Exact amount · ₱0 gateway fee · Billed {cycle === 'annual' ? 'annually' : 'monthly'}
                 </Text>
               </Card>
 
-              <NativeListGroup title="Payment summary">
+              <NativeListGroup title="Payment details">
                 <NativeListRow
                   first
                   icon="layers-outline"
                   iconBg={colors.coralSoft}
                   iconColor={colors.coral}
                   title="Plan"
-                  value={`${checkoutPlan.name} (${cycle === 'annual' ? 'Annual' : 'Monthly'})`}
-                  chevron={false}
-                />
-                <NativeListRow
-                  icon="pricetag-outline"
-                  iconBg={colors.sky}
-                  iconColor={colors.skyInk}
-                  title="Plan price"
-                  value={formatCurrency(checkoutPricing.basePhp)}
-                  chevron={false}
-                />
-                <NativeListRow
-                  icon="shield-checkmark-outline"
-                  iconBg={colors.peach}
-                  iconColor={colors.warning}
-                  title="Processing fee"
-                  subtitle="Google Pay, Card & PayPal gateway fee"
-                  value={`+${formatCurrency(checkoutPricing.feePhp)}`}
+                  value={`${selectedPlan.name} (${cycle === 'annual' ? 'Annual' : 'Monthly'})`}
                   chevron={false}
                 />
                 <NativeListRow
                   icon="cash-outline"
                   iconBg={colors.mint}
                   iconColor={colors.success}
-                  title="Total due"
-                  value={formatCurrency(checkoutPricing.totalPhp)}
+                  title="Exact amount due"
+                  value={formatCurrency(selectedPrice)}
+                  chevron={false}
+                />
+                <NativeListRow
+                  icon="pricetag-outline"
+                  iconBg={colors.sky}
+                  iconColor={colors.skyInk}
+                  title="Reference code"
+                  value={paymentReference}
                   chevron={false}
                 />
               </NativeListGroup>
 
               <Card style={styles.cardGap}>
-                <Text style={styles.cardTitle}>Supported payment methods</Text>
+                <Text style={styles.cardTitle}>Choose transfer method</Text>
                 <View style={styles.channelsRow}>
-                  {PAYMENT_CHANNELS.map((ch) => (
-                    <View key={ch.label} style={styles.channelPill}>
-                      <Ionicons name={ch.icon} size={14} color={colors.ink} />
-                      <Text style={styles.channelText}>{ch.label}</Text>
-                    </View>
-                  ))}
+                  {MANUAL_BILLING_CHANNELS.map((ch) => {
+                    const active = ch.id === selectedChannel;
+                    return (
+                      <Pressable
+                        key={ch.id}
+                        onPress={() => setSelectedChannel(ch.id)}
+                        style={({ pressed }) => [
+                          styles.channelPill,
+                          active && styles.channelPillActive,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Ionicons
+                          name={CHANNEL_ICONS[ch.id]}
+                          size={14}
+                          color={active ? colors.coral : colors.ink}
+                        />
+                        <Text style={[styles.channelText, active && styles.channelTextActive]}>
+                          {ch.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
-                <Text style={styles.mutedSmall}>
-                  Link your GCash Mastercard or Maya Visa card inside Google Pay, Apple Pay, or pay directly by card or PayPal.
-                </Text>
+                <Text style={styles.mutedSmall}>{activeChannelObj.note}</Text>
               </Card>
 
-              {checkoutError ? (
-                <Card style={styles.errorBox}>
-                  <Text style={styles.errorTitle}>Checkout notice</Text>
-                  <Text style={styles.mutedSmall}>{checkoutError}</Text>
-                </Card>
-              ) : null}
-
-              {activeInvoiceUrl ? (
-                <View style={styles.checkoutActions}>
-                  <Button
-                    label="Open checkout page"
-                    icon="open-outline"
-                    onPress={() => void openExternalLink(activeInvoiceUrl)}
-                  />
-                  <Button
-                    label={verifyingPayment ? 'Checking payment…' : "I've paid · Verify payment"}
-                    icon="refresh-outline"
-                    secondary
-                    disabled={verifyingPayment}
-                    onPress={() => void handleVerifyPayment(activeExternalId || undefined, false)}
-                  />
+              <Card style={styles.cardGap}>
+                <Text style={styles.cardTitle}>How to activate your plan</Text>
+                <View style={styles.stepRow}>
+                  <View style={styles.stepDot}><Text style={styles.stepDotText}>1</Text></View>
+                  <Text style={styles.stepText}>
+                    Transfer exactly {formatCurrency(selectedPrice)} via {activeChannelObj.label}.
+                  </Text>
                 </View>
-              ) : (
-                <Button
-                  label={
-                    creatingCheckout
-                      ? 'Preparing checkout…'
-                      : `Pay ${formatCurrency(checkoutPricing.totalPhp)} with Google Pay / Card`
-                  }
-                  icon="lock-closed-outline"
-                  disabled={creatingCheckout}
-                  onPress={() => void handlePayWithGateway()}
-                />
-              )}
+                <View style={styles.stepRow}>
+                  <View style={styles.stepDot}><Text style={styles.stepDotText}>2</Text></View>
+                  <Text style={styles.stepText}>
+                    Copy your payment details below and send it with your transfer screenshot to Bookora PH support.
+                  </Text>
+                </View>
+                <View style={styles.stepRow}>
+                  <View style={styles.stepDot}><Text style={styles.stepDotText}>3</Text></View>
+                  <Text style={styles.stepText}>
+                    Once confirmed, your subscription updates automatically — tap Refresh anytime to check.
+                  </Text>
+                </View>
+              </Card>
 
-              {creatingCheckout ? <ActivityIndicator color={colors.coral} style={{ marginTop: 8 }} /> : null}
+              <View style={styles.checkoutActions}>
+                <Button
+                  label={copiedRef ? 'Payment details copied' : 'Copy payment details'}
+                  icon={copiedRef ? 'checkmark-circle-outline' : 'copy-outline'}
+                  onPress={() => void copyOrShareDetails('copy')}
+                />
+                <Button
+                  label="Share details to send receipt"
+                  icon="share-outline"
+                  secondary
+                  onPress={() => void copyOrShareDetails('share')}
+                />
+              </View>
             </ScrollView>
           )}
         </SafeAreaView>
@@ -673,6 +600,7 @@ const styles = StyleSheet.create({
   alertTitle: { color: colors.ink, fontSize: 14, fontWeight: '700' },
   alertMessage: { color: colors.muted, fontSize: 12.5, lineHeight: 18 },
   currentCard: { gap: 12 },
+  currentActionRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   mutedSmall: { color: colors.muted, fontSize: 12, lineHeight: 17 },
   currentPlanName: { color: colors.ink, fontSize: 22, fontWeight: '800' },
@@ -717,15 +645,30 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: radius.pill,
     borderWidth: 1,
     borderColor: colors.line,
     backgroundColor: colors.surfaceMuted,
   },
+  channelPillActive: {
+    borderColor: colors.coral,
+    backgroundColor: colors.coralSoft,
+  },
   channelText: { color: colors.ink, fontSize: 12, fontWeight: '600' },
-  errorBox: { borderColor: '#F6DFC0', backgroundColor: '#FFFDF8', gap: 4 },
-  errorTitle: { color: colors.warning, fontSize: 13, fontWeight: '700' },
+  channelTextActive: { color: colors.coral, fontWeight: '700' },
+  stepRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  stepDot: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: colors.coralSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  stepDotText: { color: colors.coral, fontSize: 11, fontWeight: '800' },
+  stepText: { flex: 1, color: colors.ink, fontSize: 13, lineHeight: 19 },
   checkoutActions: { gap: 10 },
 });

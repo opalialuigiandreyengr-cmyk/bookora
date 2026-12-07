@@ -387,18 +387,21 @@ export default function AssistantScreen() {
           c.full_name.toLowerCase().includes((action.data.customer_name || '').toLowerCase().trim())
         );
 
-        const res = await addAppointment({
-          customer_name: action.data.customer_name,
-          customer_phone: action.data.customer_phone || matchedClient?.phone || '',
-          customer_email: action.data.customer_email || matchedClient?.email || '',
-          service_names: action.data.service_names || matchedService?.name || 'Service',
-          appointment_date: action.data.appointment_date,
-          appointment_time: normTime,
-          duration_minutes: Number(action.data.duration_minutes || matchedService?.duration_minutes || 60),
-          total_price: String(action.data.total_price || matchedService?.price || '0'),
-          customer_note: action.data.customer_note || 'Booked via Bookora AI',
-          status: action.data.status || 'approved',
-        });
+        const res = await addAppointment(
+          {
+            customer_name: action.data.customer_name,
+            customer_phone: action.data.customer_phone || matchedClient?.phone || '',
+            customer_email: action.data.customer_email || matchedClient?.email || '',
+            service_names: action.data.service_names || matchedService?.name || 'Service',
+            appointment_date: action.data.appointment_date,
+            appointment_time: normTime,
+            duration_minutes: Number(action.data.duration_minutes || matchedService?.duration_minutes || 60),
+            total_price: String(action.data.total_price || matchedService?.price || '0'),
+            customer_note: action.data.customer_note || 'Booked via Bookora AI',
+            status: action.data.status || 'approved',
+          },
+          { allowOutsideHours: true }
+        );
         if (res.error) throw new Error(res.error);
         setExecutedKeys((prev) => ({ ...prev, [key]: 'done' }));
         Alert.alert('Booked', `${action.data.customer_name} has been added to your calendar.`);

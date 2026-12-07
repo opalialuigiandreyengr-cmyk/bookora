@@ -62,6 +62,7 @@ interface NewAppointmentModalProps {
     buffer_minutes?: number;
     staff_member_id?: string | null;
     status?: AppointmentStatus;
+    allow_outside_hours?: boolean;
     peg_image_path?: string | null;
     payment_receipt_path?: string | null;
     payment?: {
@@ -207,6 +208,27 @@ export function NewAppointmentModal({
   const [additionalServices, setAdditionalServices] = useState<string[]>(initialExtraServices);
   const [date, setDate] = useState(initialDate);
   const [time, setTime] = useState(initialAppointment?.appointment_time || '');
+  const [allowOutsideHours, setAllowOutsideHours] = useState(() => {
+    if (mode !== 'edit' || !initialAppointment) return false;
+    return Boolean(
+      validateAppointmentSchedule(
+        {
+          appointment_date: initialAppointment.appointment_date,
+          appointment_time: initialAppointment.appointment_time,
+          duration_minutes: initialAppointment.duration_minutes,
+          buffer_minutes: initialAppointment.buffer_minutes,
+          service_names: initialAppointment.service_names,
+        },
+        {
+          businessProfile,
+          appointments: existingAppointments.filter((item) => item.id !== initialAppointment.id),
+          blockEvents,
+          services,
+          excludeAppointmentId: initialAppointment.id,
+        }
+      )
+    );
+  });
   const [durationInput, setDurationInput] = useState(String(initialAppointment?.duration_minutes || 60));
   const [price, setPrice] = useState(initialPrice);
   const [status, setStatus] = useState<AppointmentStatus>(initialAppointment?.status || 'approved');
@@ -494,7 +516,8 @@ export function NewAppointmentModal({
   const appointmentsForConflictCheck = initialAppointment
     ? existingAppointments.filter((item) => item.id !== initialAppointment.id)
     : existingAppointments;
-  const timeSlots = buildTimeSlots(date, businessProfile);
+  const timeSlots = buildTimeSlots(date, businessProfile, { allowOutsideHours });
+  const regularTimeSlotSet = new Set(buildTimeSlots(date, businessProfile));
   const availableTimeSlots = timeSlots.filter(
     (slot) =>
       (mode === 'edit' &&
@@ -513,6 +536,7 @@ export function NewAppointmentModal({
           appointments: appointmentsForConflictCheck,
           blockEvents,
           services,
+          allowOutsideHours,
         }
       )
   );
@@ -602,6 +626,7 @@ export function NewAppointmentModal({
           appointments: appointmentsForConflictCheck,
           blockEvents,
           services,
+          allowOutsideHours,
         }
       );
       if (scheduleError) {
@@ -636,6 +661,7 @@ export function NewAppointmentModal({
         duration_minutes: combinedDuration,
         buffer_minutes: combinedBuffer,
         status,
+        allow_outside_hours: allowOutsideHours,
         peg_image_path: nextDesignPath,
         payment_receipt_path: nextReceiptPath,
         payment: parsedPaymentAmount > 0
@@ -872,7 +898,9 @@ export function NewAppointmentModal({
                     const dayKey = toDateKey(
                       new Date(visibleMonth.getFullYear(), visibleMonth.getMonth(), day)
                     );
-                    const disabled = Boolean(getDateBookingError(dayKey, businessProfile));
+                    const disabled = Boolean(
+                      getDateBookingError(dayKey, businessProfile, new Date(), { allowOutsideHours })
+                    );
                     const isSelected = date === dayKey;
                     return (
                       <Pressable
@@ -900,10 +928,32 @@ export function NewAppointmentModal({
                 </View>
 
                 <View style={styles.timeSectionWrap}>
+                  <Pressable
+                    accessibilityRole="switch"
+                    accessibilityState={{ checked: allowOutsideHours }}
+                    onPress={() => setAllowOutsideHours((prev) => !prev)}
+                    style={({ pressed }) => [
+                      styles.overrideRow,
+                      allowOutsideHours && styles.overrideRowActive,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text style={styles.overrideTitle}>Allow after-hours / override schedule</Text>
+                      <Text style={styles.overrideSub}>
+                        Adds late or custom times to your calendar without changing public booking hours.
+                      </Text>
+                    </View>
+                    <View style={[styles.overrideCheck, allowOutsideHours && styles.overrideCheckActive]}>
+                      {allowOutsideHours ? <Ionicons name="checkmark" size={14} color="#FFFFFF" /> : null}
+                    </View>
+                  </Pressable>
+
                   <Text style={styles.fieldLabel}>Start time</Text>
                   <View style={styles.editChoiceGrid}>
                     {availableTimeSlots.map((slot) => {
                       const isSelected = Boolean(time) && slot === time;
+                      const isAfterHours = allowOutsideHours && !regularTimeSlotSet.has(slot);
                       return (
                         <Pressable
                           key={slot}
@@ -918,6 +968,7 @@ export function NewAppointmentModal({
                           }}
                           style={({ pressed }) => [
                             styles.timeSlotBox,
+                            isAfterHours && styles.timeSlotBoxOverride,
                             isSelected && styles.timeSlotBoxSelected,
                             pressed && styles.pressed,
                           ]}
@@ -925,6 +976,7 @@ export function NewAppointmentModal({
                           <Text
                             style={[
                               styles.timeSlotBoxText,
+                              isAfterHours && styles.timeSlotBoxTextOverride,
                               isSelected && styles.timeSlotBoxTextSelected,
                             ]}
                           >
@@ -937,8 +989,8 @@ export function NewAppointmentModal({
                       <View style={styles.noTimesAvailable}>
                         <Ionicons name="time-outline" size={19} color={colors.muted} />
                         <Text style={styles.emptyServicesText}>
-                          {getDateBookingError(date, businessProfile) ||
-                            'No open times remain on this date. Try another day.'}
+                          {getDateBookingError(date, businessProfile, new Date(), { allowOutsideHours }) ||
+                            'No open times remain on this date. Toggle after-hours override above or try another day.'}
                         </Text>
                       </View>
                     ) : null}
@@ -1818,6 +1870,51 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: colors.ink,
+  },
+  overrideRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: '#FAFAFB',
+  },
+  overrideRowActive: {
+    borderColor: colors.coral,
+    backgroundColor: '#FFF7F6',
+  },
+  overrideTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  overrideSub: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    color: colors.muted,
+  },
+  overrideCheck: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: colors.line,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  overrideCheckActive: {
+    borderColor: colors.coral,
+    backgroundColor: colors.coral,
+  },
+  timeSlotBoxOverride: {
+    borderColor: '#FAD7D0',
+    backgroundColor: '#FFFDFC',
+  },
+  timeSlotBoxTextOverride: {
+    color: colors.coral,
   },
   timeSlotBoxTextSelected: {
     color: colors.coral,

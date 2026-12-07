@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useState } from "react"
 import type { User } from "@supabase/supabase-js"
-import { ArrowUpRight, Check, CreditCard, Loader2, ShieldCheck } from "lucide-react"
+import { Check, Copy, RefreshCw, ShieldCheck, Wallet } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { OwnerStatusBadge } from "@/components/owner/OwnerDataPrimitives"
 import { showToast } from "@/components/ui/toast"
-import { supabase } from "@/lib/supabase"
 import {
   fetchMySubscription,
   fetchSubscriptionPlans,
@@ -15,11 +14,15 @@ import {
 const formatCurrency = (amount: number) =>
   `₱${Number(amount ?? 0).toLocaleString("en-PH", { maximumFractionDigits: 2 })}`
 
-const calculateCheckoutTotal = (basePhp: number) => {
-  const clean = Math.max(0, Math.round(Number(basePhp || 0)))
-  if (clean <= 0) return { basePhp: 0, feePhp: 0, totalPhp: 0 }
-  const totalPhp = Math.ceil((clean + 30) / 0.92)
-  return { basePhp: clean, feePhp: Math.max(0, totalPhp - clean), totalPhp }
+const MANUAL_CHANNELS = [
+  { id: "gcash", label: "GCash" },
+  { id: "maya", label: "Maya" },
+  { id: "bank", label: "Bank Transfer (InstaPay)" },
+] as const
+
+function buildReference(email: string | undefined, planCode: string, cycle: "monthly" | "annual") {
+  const slug = (email?.split("@")[0] || "OWNER").toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(0, 10)
+  return `BK-${planCode.toUpperCase()}-${cycle === "annual" ? "YR" : "MO"}-${slug || "OWNER"}`
 }
 
 export function BillingSettings({ user }: { user: User }) {
@@ -27,9 +30,8 @@ export function BillingSettings({ user }: { user: User }) {
   const [plans, setPlans] = useState<SubscriptionPlanRow[]>([])
   const [billingCycle, setBillingCycle] = useState<"monthly" | "annual">("monthly")
   const [loading, setLoading] = useState(true)
-  const [upgradingCode, setUpgradingCode] = useState<string | null>(null)
-  const [verifying, setVerifying] = useState(false)
-  const [paywallNotice, setPaywallNotice] = useState("")
+  const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlanRow | null>(null)
+  const [selectedChannel, setSelectedChannel] = useState<(typeof MANUAL_CHANNELS)[number]["id"]>("gcash")
 
   const reloadBilling = useCallback(async () => {
     setLoading(true)
@@ -51,96 +53,33 @@ export function BillingSettings({ user }: { user: User }) {
     void reloadBilling()
   }, [reloadBilling, user.id])
 
-  useEffect(() => {
-    if (!supabase || user.id === "preview-user-123") return
-    const params = new URLSearchParams(window.location.search)
-    const checkoutStatus = params.get("checkout_status") || params.get("xendit_status")
-    const externalId = params.get("external_id") || undefined
-    if (!checkoutStatus) return
+  const currentCode = subscription?.plan_code || "starter"
+  const selectedPrice = selectedPlan
+    ? billingCycle === "annual"
+      ? selectedPlan.annual_price_php
+      : selectedPlan.monthly_price_php
+    : 0
+  const selectedChannelLabel =
+    MANUAL_CHANNELS.find((c) => c.id === selectedChannel)?.label || "GCash"
+  const referenceCode = selectedPlan ? buildReference(user.email, selectedPlan.code, billingCycle) : ""
 
-    const cleanUrl = `${window.location.pathname}${window.location.hash || ""}`
-    window.history.replaceState({}, "", cleanUrl)
-
-    if (checkoutStatus === "failed") {
-      showToast("Checkout was not completed.", "error")
-      return
-    }
-
-    const verify = async () => {
-      setVerifying(true)
-      try {
-        const { data, error } = await supabase!.functions.invoke("lemonsqueezy-create-checkout", {
-          body: { action: "verify", external_id: externalId },
-        })
-        if (error) return
-        if (data?.verified || data?.status === "paid") {
-          showToast(data?.message || "Payment confirmed! Subscription activated.", "success")
-          await reloadBilling()
-        } else if (data?.message) {
-          setPaywallNotice(String(data.message))
-        }
-      } finally {
-        setVerifying(false)
-      }
-    }
-    void verify()
-  }, [reloadBilling, user.id])
-
-  const handleUpgrade = async (plan: SubscriptionPlanRow) => {
-    if (!supabase || user.id === "preview-user-123") {
-      showToast("Sign in with a live Bookora account to upgrade your plan.", "error")
-      return
-    }
-    setUpgradingCode(plan.code)
-    setPaywallNotice("")
+  const handleCopyDetails = async () => {
+    if (!selectedPlan) return
+    const text = [
+      "Bookora PH Subscription Payment",
+      `Reference: ${referenceCode}`,
+      `Account Email: ${user.email || "—"}`,
+      `Plan: ${selectedPlan.name} (${billingCycle === "annual" ? "Annual" : "Monthly"})`,
+      `Amount: ${formatCurrency(selectedPrice)}`,
+      `Method: ${selectedChannelLabel}`,
+    ].join("\n")
     try {
-      const { data, error } = await supabase.functions.invoke("lemonsqueezy-create-checkout", {
-        body: {
-          action: "create",
-          plan_code: plan.code,
-          billing_cycle: billingCycle,
-          success_redirect_url: `${window.location.origin}/settings`,
-        },
-      })
-      if (error) {
-        let parsedMsg = error.message || "Lemon Squeezy checkout is not configured yet."
-        let configured = true
-        try {
-          const ctx = (error as { context?: { json?: () => Promise<Record<string, unknown>> } }).context
-          if (ctx && typeof ctx.json === "function") {
-            const body = await ctx.json()
-            if (typeof body?.error === "string" && body.error.trim()) parsedMsg = body.error.trim()
-            if (body?.configured === false || body?.xendit_configured === false) configured = false
-          }
-        } catch {
-          // Ignore parse failure
-        }
-        setPaywallNotice(
-          configured
-            ? parsedMsg
-            : "Lemon Squeezy secrets are not configured in Supabase yet (LEMONSQUEEZY_API_KEY, LEMONSQUEEZY_STORE_ID, LEMONSQUEEZY_MONTHLY_VARIANT_ID). Add them to enable Google Pay, Apple Pay, Card, and PayPal upgrades."
-        )
-        showToast(parsedMsg, "error")
-        return
-      }
-      const nextUrl = data?.checkout_url || data?.invoice_url
-      if (nextUrl) {
-        window.location.assign(String(nextUrl))
-        return
-      }
-      setPaywallNotice("Checkout session created, but no redirect URL was returned.")
-    } catch (err) {
-      setPaywallNotice(
-        err instanceof Error
-          ? err.message
-          : "Online upgrades are not active yet."
-      )
-    } finally {
-      setUpgradingCode(null)
+      await navigator.clipboard.writeText(text)
+      showToast("Payment details copied! Send this with your transfer receipt.", "success")
+    } catch {
+      showToast("Could not copy to clipboard.", "error")
     }
   }
-
-  const currentCode = subscription?.plan_code || "starter"
 
   return (
     <section className="admin-section">
@@ -148,8 +87,12 @@ export function BillingSettings({ user }: { user: User }) {
         <div>
           <p className="dashboard-kicker">Plan & Subscription</p>
           <h1>Billing</h1>
-          <p>View your active Bookora PH plan and upgrade via Google Pay, Apple Pay, Card, or PayPal.</p>
+          <p>Manage your Bookora PH plan with manual GCash, Maya, or Bank Transfer settlement (₱0 gateway fee).</p>
         </div>
+        <Button type="button" variant="outline" onClick={() => void reloadBilling()} disabled={loading}>
+          <RefreshCw data-icon="inline-start" size={14} />
+          Refresh Status
+        </Button>
       </div>
 
       <article className="admin-card">
@@ -176,22 +119,16 @@ export function BillingSettings({ user }: { user: User }) {
               </strong>
             </div>
             <div className="admin-kv">
-              <span>Billing Provider</span>
-              <strong>
-                {subscription?.billing_provider === "lemonsqueezy"
-                  ? "Lemon Squeezy"
-                  : subscription?.billing_provider === "xendit"
-                    ? "Xendit"
-                    : "Bookora Managed"}
-              </strong>
+              <span>Billing Method</span>
+              <strong>Manual Transfer (GCash / Maya / Bank)</strong>
             </div>
             <div className="admin-kv">
               <span>Renewal / Period End</span>
               <strong>
                 {subscription?.current_period_end
                   ? new Intl.DateTimeFormat("en-PH", { dateStyle: "medium" }).format(
-                    new Date(subscription.current_period_end)
-                  )
+                      new Date(subscription.current_period_end)
+                    )
                   : "Ongoing"}
               </strong>
             </div>
@@ -199,24 +136,68 @@ export function BillingSettings({ user }: { user: User }) {
         )}
       </article>
 
-      {verifying && (
-        <div className="admin-security-banner">
-          <Loader2 size={16} className="animate-spin" />
-          <div>
-            <strong>Confirming Payment</strong>
-            <p>Checking live order status with Lemon Squeezy…</p>
+      {selectedPlan && (
+        <article className="admin-card" style={{ borderColor: "#FF6B57" }}>
+          <div className="panel-heading">
+            <div>
+              <h2>
+                Manual Payment · {selectedPlan.name} ({billingCycle === "annual" ? "Annual" : "Monthly"})
+              </h2>
+              <p>Send the exact plan amount below with ₱0 gateway fee and share your receipt with Bookora PH support.</p>
+            </div>
+            <Button type="button" variant="outline" size="sm" onClick={() => setSelectedPlan(null)}>
+              Close
+            </Button>
           </div>
-        </div>
-      )}
 
-      {paywallNotice && (
-        <div className="admin-security-banner">
-          <CreditCard size={16} />
-          <div>
-            <strong>Checkout Notice</strong>
-            <p>{paywallNotice}</p>
+          <div className="admin-detail-grid" style={{ marginTop: 12 }}>
+            <div className="admin-kv">
+              <span>Exact Amount Due</span>
+              <strong>{formatCurrency(selectedPrice)}</strong>
+            </div>
+            <div className="admin-kv">
+              <span>Reference Code</span>
+              <strong>{referenceCode}</strong>
+            </div>
+            <div className="admin-kv">
+              <span>Account Email</span>
+              <strong>{user.email || "—"}</strong>
+            </div>
           </div>
-        </div>
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14 }}>
+            {MANUAL_CHANNELS.map((ch) => (
+              <Button
+                key={ch.id}
+                type="button"
+                variant={selectedChannel === ch.id ? "default" : "outline"}
+                size="sm"
+                onClick={() => setSelectedChannel(ch.id)}
+              >
+                <Wallet size={14} data-icon="inline-start" />
+                {ch.label}
+              </Button>
+            ))}
+          </div>
+
+          <ol style={{ margin: "14px 0", paddingLeft: 18, fontSize: 13.5, lineHeight: 1.7, color: "#475569" }}>
+            <li>
+              Transfer exactly <strong>{formatCurrency(selectedPrice)}</strong> via{" "}
+              <strong>{selectedChannelLabel}</strong>.
+            </li>
+            <li>
+              Include reference <strong>{referenceCode}</strong> in your transfer note or message.
+            </li>
+            <li>
+              Send your payment screenshot to Bookora PH support. Once verified, your plan updates here automatically.
+            </li>
+          </ol>
+
+          <Button type="button" onClick={() => void handleCopyDetails()}>
+            <Copy size={14} data-icon="inline-start" />
+            Copy Payment Details
+          </Button>
+        </article>
       )}
 
       <div className="admin-segmented">
@@ -240,7 +221,6 @@ export function BillingSettings({ user }: { user: User }) {
         {plans.map((plan) => {
           const isCurrent = plan.code === currentCode
           const price = billingCycle === "annual" ? plan.annual_price_php : plan.monthly_price_php
-          const { feePhp, totalPhp } = calculateCheckoutTotal(price)
           return (
             <article className="admin-card admin-plan-card" key={plan.code}>
               <div className="admin-plan-card-head">
@@ -264,7 +244,7 @@ export function BillingSettings({ user }: { user: User }) {
                   <small>/{billingCycle === "annual" ? "year" : "month"}</small>
                   {price > 0 && (
                     <div className="admin-muted" style={{ fontSize: 12 }}>
-                      +{formatCurrency(feePhp)} fee ({formatCurrency(totalPhp)} total)
+                      Manual transfer · ₱0 fee
                     </div>
                   )}
                 </div>
@@ -279,31 +259,25 @@ export function BillingSettings({ user }: { user: User }) {
               </ul>
 
               {isCurrent ? (
-                <Button type="button" variant="outline" disabled>
-                  <ShieldCheck data-icon="inline-start" />
-                  Active Plan
-                </Button>
+                price > 0 ? (
+                  <Button type="button" variant="outline" onClick={() => setSelectedPlan(plan)}>
+                    <Wallet data-icon="inline-start" size={14} />
+                    Renew / Pay Manually
+                  </Button>
+                ) : (
+                  <Button type="button" variant="outline" disabled>
+                    <ShieldCheck data-icon="inline-start" />
+                    Active Plan
+                  </Button>
+                )
               ) : price <= 0 ? (
                 <Button type="button" variant="outline" disabled>
                   Free Tier
                 </Button>
               ) : (
-                <Button
-                  type="button"
-                  onClick={() => void handleUpgrade(plan)}
-                  disabled={upgradingCode === plan.code}
-                >
-                  {upgradingCode === plan.code ? (
-                    <>
-                      <Loader2 className="animate-spin" data-icon="inline-start" />
-                      Preparing Checkout…
-                    </>
-                  ) : (
-                    <>
-                      Upgrade to {plan.name} · {formatCurrency(totalPhp)}
-                      <ArrowUpRight data-icon="inline-end" />
-                    </>
-                  )}
+                <Button type="button" onClick={() => setSelectedPlan(plan)}>
+                  <Wallet data-icon="inline-start" size={14} />
+                  Pay {formatCurrency(price)} Manually
                 </Button>
               )}
             </article>
@@ -313,4 +287,3 @@ export function BillingSettings({ user }: { user: User }) {
     </section>
   )
 }
-

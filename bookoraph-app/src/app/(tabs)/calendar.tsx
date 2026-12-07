@@ -263,8 +263,10 @@ export default function Calendar() {
         staffName={businessName}
         onClose={() => setNewAppointmentOpen(false)}
         onCreate={async (draft) => {
-          const { payment, ...appointmentDraft } = draft;
-          const result = await addAppointment(appointmentDraft);
+          const { payment, allow_outside_hours, ...appointmentDraft } = draft;
+          const result = await addAppointment(appointmentDraft, {
+            allowOutsideHours: Boolean(allow_outside_hours),
+          });
           if (result.error || !result.appointment) {
             Alert.alert('Could not add appointment', result.error || 'The appointment was not saved.');
             return false;

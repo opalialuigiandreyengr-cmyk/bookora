@@ -869,8 +869,11 @@ export default function Dashboard() {
         staffName={businessName}
         onClose={() => setShowNewAppointment(false)}
         onCreate={async (payload) => {
-          const { payment, ...appointmentDraft } = payload;
-          const result = await addAppointment({ ...appointmentDraft, status: payload.status || 'approved' });
+          const { payment, allow_outside_hours, ...appointmentDraft } = payload;
+          const result = await addAppointment(
+            { ...appointmentDraft, status: payload.status || 'approved' },
+            { allowOutsideHours: Boolean(allow_outside_hours) }
+          );
           if (result.error || !result.appointment) {
             Alert.alert('Could not create appointment', result.error || 'The appointment was not saved.');
             return false;
