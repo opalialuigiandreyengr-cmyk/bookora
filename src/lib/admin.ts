@@ -575,3 +575,108 @@ export async function fetchMySubscription(): Promise<OwnerSubscriptionInfo | nul
   }
 }
 
+export type PlatformBillingSettings = {
+  gcash_name: string
+  gcash_number: string
+  gcash_qr_url: string
+  maya_name: string
+  maya_number: string
+  maya_qr_url: string
+  bank_name: string
+  bank_account_name: string
+  bank_account_number: string
+  bank_qr_url: string
+  support_contact: string
+  instructions: string
+  updated_at?: string | null
+}
+
+export const EMPTY_PLATFORM_BILLING_SETTINGS: PlatformBillingSettings = {
+  gcash_name: "",
+  gcash_number: "",
+  gcash_qr_url: "",
+  maya_name: "",
+  maya_number: "",
+  maya_qr_url: "",
+  bank_name: "",
+  bank_account_name: "",
+  bank_account_number: "",
+  bank_qr_url: "",
+  support_contact: "",
+  instructions: "",
+  updated_at: null,
+}
+
+export async function fetchPlatformBillingSettings(): Promise<PlatformBillingSettings> {
+  if (!supabase) return { ...EMPTY_PLATFORM_BILLING_SETTINGS }
+  const { data, error } = await supabase
+    .from("platform_billing_settings")
+    .select("*")
+    .eq("id", "default")
+    .maybeSingle()
+  if (error || !data) return { ...EMPTY_PLATFORM_BILLING_SETTINGS }
+  const row = data as Record<string, unknown>
+  return {
+    gcash_name: String(row.gcash_name ?? ""),
+    gcash_number: String(row.gcash_number ?? ""),
+    gcash_qr_url: String(row.gcash_qr_url ?? ""),
+    maya_name: String(row.maya_name ?? ""),
+    maya_number: String(row.maya_number ?? ""),
+    maya_qr_url: String(row.maya_qr_url ?? ""),
+    bank_name: String(row.bank_name ?? ""),
+    bank_account_name: String(row.bank_account_name ?? ""),
+    bank_account_number: String(row.bank_account_number ?? ""),
+    bank_qr_url: String(row.bank_qr_url ?? ""),
+    support_contact: String(row.support_contact ?? ""),
+    instructions: String(row.instructions ?? ""),
+    updated_at: row.updated_at ? String(row.updated_at) : null,
+  }
+}
+
+export async function savePlatformBillingSettings(
+  settings: PlatformBillingSettings
+): Promise<void> {
+  if (!supabase) throw new Error("Supabase is not configured.")
+  const { data: userData } = await supabase.auth.getUser()
+  const payload = {
+    id: "default",
+    gcash_name: settings.gcash_name.trim(),
+    gcash_number: settings.gcash_number.trim(),
+    gcash_qr_url: settings.gcash_qr_url.trim(),
+    maya_name: settings.maya_name.trim(),
+    maya_number: settings.maya_number.trim(),
+    maya_qr_url: settings.maya_qr_url.trim(),
+    bank_name: settings.bank_name.trim(),
+    bank_account_name: settings.bank_account_name.trim(),
+    bank_account_number: settings.bank_account_number.trim(),
+    bank_qr_url: settings.bank_qr_url.trim(),
+    support_contact: settings.support_contact.trim(),
+    instructions: settings.instructions.trim(),
+    updated_by: userData.user?.id || null,
+    updated_at: new Date().toISOString(),
+  }
+  const { error } = await supabase
+    .from("platform_billing_settings")
+    .upsert(payload, { onConflict: "id" })
+  if (error) throw new Error(error.message)
+}
+
+export async function uploadPlatformBillingQr(
+  channel: "gcash" | "maya" | "bank",
+  file: File
+): Promise<string> {
+  if (!supabase) throw new Error("Supabase is not configured.")
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error("QR image must be smaller than 5 MB.")
+  }
+  const mime = (file.type || "image/png").toLowerCase()
+  const ext = mime.includes("jpeg") || mime.includes("jpg") ? "jpg" : mime.includes("webp") ? "webp" : "png"
+  const path = `qr/${channel}-${Date.now()}.${ext}`
+  const { error: uploadError } = await supabase.storage
+    .from("platform-billing-assets")
+    .upload(path, file, { contentType: mime, upsert: true })
+  if (uploadError) throw new Error(uploadError.message)
+  const { data: publicData } = supabase.storage.from("platform-billing-assets").getPublicUrl(path)
+  return publicData.publicUrl
+}
+

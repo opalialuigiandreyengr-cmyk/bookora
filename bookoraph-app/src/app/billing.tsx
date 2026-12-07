@@ -1,5 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useMemo, useState } from 'react';
+import { Image } from 'expo-image';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -26,10 +27,14 @@ import {
   buildManualPaymentMessage,
   buildManualPaymentReference,
   computeNextDueDate,
+  EMPTY_PLATFORM_BILLING_SETTINGS,
+  fetchPlatformBillingSettings,
   MANUAL_BILLING_CHANNELS,
+  type PlatformBillingSettings,
   type PublicSubscriptionPlan,
   type SubscriptionCheckoutSession,
 } from '@/lib/billing';
+import { openExternalLink } from '@/lib/external-links';
 import { goBackOrReplace } from '@/lib/navigation';
 import { useApp } from '@/providers/app-provider';
 import { colors, radius, space } from '@/theme';
@@ -67,6 +72,19 @@ export default function BillingScreen() {
   const [selectedChannel, setSelectedChannel] =
     useState<(typeof MANUAL_BILLING_CHANNELS)[number]['id']>('gcash');
   const [copiedRef, setCopiedRef] = useState(false);
+  const [platformBilling, setPlatformBilling] = useState<PlatformBillingSettings>({
+    ...EMPTY_PLATFORM_BILLING_SETTINGS,
+  });
+
+  useEffect(() => {
+    let active = true;
+    void fetchPlatformBillingSettings().then((res) => {
+      if (active) setPlatformBilling(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const plansToShow = useMemo<PublicSubscriptionPlan[]>(() => {
     if (subscriptionPlans.length > 0) return subscriptionPlans;
@@ -116,7 +134,11 @@ export default function BillingScreen() {
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await refreshSubscription();
+    const [, nextBilling] = await Promise.all([
+      refreshSubscription(),
+      fetchPlatformBillingSettings(),
+    ]);
+    setPlatformBilling(nextBilling);
     setRefreshing(false);
   };
 
@@ -133,6 +155,45 @@ export default function BillingScreen() {
 
   const activeChannelObj =
     MANUAL_BILLING_CHANNELS.find((c) => c.id === selectedChannel) || MANUAL_BILLING_CHANNELS[0];
+
+  const activeAccountDetails = useMemo(() => {
+    if (selectedChannel === 'gcash') {
+      return {
+        bankLabel: '',
+        name: platformBilling.gcash_name,
+        number: platformBilling.gcash_number,
+        qrUrl: platformBilling.gcash_qr_url,
+      };
+    }
+    if (selectedChannel === 'maya') {
+      return {
+        bankLabel: '',
+        name: platformBilling.maya_name,
+        number: platformBilling.maya_number,
+        qrUrl: platformBilling.maya_qr_url,
+      };
+    }
+    return {
+      bankLabel: platformBilling.bank_name,
+      name: platformBilling.bank_account_name,
+      number: platformBilling.bank_account_number,
+      qrUrl: platformBilling.bank_qr_url,
+    };
+  }, [platformBilling, selectedChannel]);
+
+  const copyAccountNumber = async () => {
+    if (!activeAccountDetails.number) return;
+    try {
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(activeAccountDetails.number);
+        Alert.alert('Copied', `${activeChannelObj.label} account number copied.`);
+        return;
+      }
+      await Share.share({ message: activeAccountDetails.number });
+    } catch {
+      Alert.alert(activeChannelObj.label, activeAccountDetails.number);
+    }
+  };
 
   const paymentReference = selectedPlan
     ? buildManualPaymentReference({
@@ -495,6 +556,40 @@ export default function BillingScreen() {
                   })}
                 </View>
                 <Text style={styles.mutedSmall}>{activeChannelObj.note}</Text>
+
+                {activeAccountDetails.name || activeAccountDetails.number || activeAccountDetails.qrUrl ? (
+                  <View style={styles.accountBox}>
+                    {activeAccountDetails.bankLabel ? (
+                      <Text style={styles.accountBankLabel}>{activeAccountDetails.bankLabel}</Text>
+                    ) : null}
+                    {activeAccountDetails.name ? (
+                      <Text style={styles.accountName}>{activeAccountDetails.name}</Text>
+                    ) : null}
+                    {activeAccountDetails.number ? (
+                      <Pressable
+                        onPress={() => void copyAccountNumber()}
+                        style={({ pressed }) => [styles.accountNumberRow, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.accountNumber}>{activeAccountDetails.number}</Text>
+                        <Ionicons name="copy-outline" size={16} color={colors.coral} />
+                      </Pressable>
+                    ) : null}
+                    {activeAccountDetails.qrUrl ? (
+                      <View style={styles.qrBox}>
+                        <Image
+                          source={{ uri: activeAccountDetails.qrUrl }}
+                          style={styles.qrImage}
+                          contentFit="contain"
+                        />
+                        <Text style={styles.mutedSmall}>Scan QR code to pay {formatCurrency(selectedPrice)}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : (
+                  <Text style={styles.mutedSmall}>
+                    Contact Bookora PH support to get the latest {activeChannelObj.label} transfer details.
+                  </Text>
+                )}
               </Card>
 
               <Card style={styles.cardGap}>
@@ -502,21 +597,33 @@ export default function BillingScreen() {
                 <View style={styles.stepRow}>
                   <View style={styles.stepDot}><Text style={styles.stepDotText}>1</Text></View>
                   <Text style={styles.stepText}>
-                    Transfer exactly {formatCurrency(selectedPrice)} via {activeChannelObj.label}.
+                    Transfer exactly {formatCurrency(selectedPrice)} via {activeChannelObj.label}
+                    {activeAccountDetails.number ? ` (${activeAccountDetails.number})` : ''}.
                   </Text>
                 </View>
                 <View style={styles.stepRow}>
                   <View style={styles.stepDot}><Text style={styles.stepDotText}>2</Text></View>
                   <Text style={styles.stepText}>
-                    Copy your payment details below and send it with your transfer screenshot to Bookora PH support.
+                    Copy your payment details below and send it with your transfer screenshot
+                    {platformBilling.support_contact ? ` to ${platformBilling.support_contact}` : ' to Bookora PH support'}.
                   </Text>
                 </View>
                 <View style={styles.stepRow}>
                   <View style={styles.stepDot}><Text style={styles.stepDotText}>3</Text></View>
                   <Text style={styles.stepText}>
-                    Once confirmed, your subscription updates automatically — tap Refresh anytime to check.
+                    {platformBilling.instructions ||
+                      'Once confirmed, your subscription updates automatically — tap Refresh anytime to check.'}
                   </Text>
                 </View>
+                {/^https?:\/\//i.test(platformBilling.support_contact || '') ? (
+                  <Button
+                    label="Open support link to send receipt"
+                    icon="open-outline"
+                    secondary
+                    compact
+                    onPress={() => void openExternalLink(platformBilling.support_contact)}
+                  />
+                ) : null}
               </Card>
 
               <View style={styles.checkoutActions}>
@@ -671,4 +778,45 @@ const styles = StyleSheet.create({
   stepDotText: { color: colors.coral, fontSize: 11, fontWeight: '800' },
   stepText: { flex: 1, color: colors.ink, fontSize: 13, lineHeight: 19 },
   checkoutActions: { gap: 10 },
+  accountBox: {
+    marginTop: 4,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: '#FAFAFB',
+    gap: 6,
+  },
+  accountBankLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: colors.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  accountName: { fontSize: 14, fontWeight: '700', color: colors.ink },
+  accountNumberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  accountNumber: { fontSize: 15, fontWeight: '800', color: colors.ink },
+  qrBox: {
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 6,
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  qrImage: { width: 210, height: 210, borderRadius: 8 },
 });

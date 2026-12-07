@@ -26,6 +26,7 @@ import {
   ShieldCheck,
   Store,
   Trash2,
+  Upload,
   UserCheck,
   UserX,
   Users,
@@ -54,13 +55,17 @@ import {
   fetchAdminClients,
   fetchAdminOverviewStats,
   fetchPlatformAdmins,
+  fetchPlatformBillingSettings,
   fetchSubscriptionPlans,
   fetchUserSecurityLogs,
   recordAdminAuditEvent,
+  savePlatformBillingSettings,
   toggleUserSuspension,
   updateClientSubscription,
+  uploadPlatformBillingQr,
   upsertPlatformAdmin,
   upsertSubscriptionPlan,
+  EMPTY_PLATFORM_BILLING_SETTINGS,
   type AdminAuditLogRow,
   type AdminClientDetail,
   type AdminClientRow,
@@ -68,6 +73,7 @@ import {
   type AdminOverviewStats,
   type AdminRole,
   type PlatformAdminRow,
+  type PlatformBillingSettings,
   type SubscriptionPlanRow,
   type UserSecurityLogRow,
 } from "@/lib/admin"
@@ -251,26 +257,65 @@ export function AdminDashboardPage({
   const [newAdminNotes, setNewAdminNotes] = useState("")
   const [savingAdmin, setSavingAdmin] = useState(false)
 
+  // Manual payment details & QR state
+  const [billingSettings, setBillingSettings] = useState<PlatformBillingSettings>({
+    ...EMPTY_PLATFORM_BILLING_SETTINGS,
+  })
+  const [savingBillingSettings, setSavingBillingSettings] = useState(false)
+  const [uploadingQrChannel, setUploadingQrChannel] = useState<"gcash" | "maya" | "bank" | null>(null)
+
   const canMutate = adminContext.role === "super_admin" || adminContext.role === "admin"
   const isSuperAdmin = adminContext.role === "super_admin"
 
   const loadOverview = useCallback(async () => {
     setOverviewLoading(true)
     try {
-      const [nextStats, recentLogs, planRows] = await Promise.all([
+      const [nextStats, recentLogs, planRows, nextBillingSettings] = await Promise.all([
         fetchAdminOverviewStats(),
         fetchAdminAuditLogs({ limit: 8, offset: 0 }),
         fetchSubscriptionPlans(true),
+        fetchPlatformBillingSettings(),
       ])
       setStats(nextStats)
       setOverviewLogs(recentLogs.rows)
       setPlans(planRows)
+      setBillingSettings(nextBillingSettings)
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to load admin overview.", "error")
     } finally {
       setOverviewLoading(false)
     }
   }, [])
+
+  const handleUploadQr = async (channel: "gcash" | "maya" | "bank", file: File | null) => {
+    if (!file || !canMutate) return
+    setUploadingQrChannel(channel)
+    try {
+      const publicUrl = await uploadPlatformBillingQr(channel, file)
+      const key =
+        channel === "gcash" ? "gcash_qr_url" : channel === "maya" ? "maya_qr_url" : "bank_qr_url"
+      setBillingSettings((prev) => ({ ...prev, [key]: publicUrl }))
+      showToast(`${channel.toUpperCase()} QR image uploaded. Click Save Payment Details to publish.`, "success")
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to upload QR image.", "error")
+    } finally {
+      setUploadingQrChannel(null)
+    }
+  }
+
+  const handleSaveBillingSettings = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!canMutate) return
+    setSavingBillingSettings(true)
+    try {
+      await savePlatformBillingSettings(billingSettings)
+      showToast("Manual payment details & QR codes saved.", "success")
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to save payment details.", "error")
+    } finally {
+      setSavingBillingSettings(false)
+    }
+  }
 
   const loadClients = useCallback(async () => {
     setClientsLoading(true)
@@ -895,7 +940,6 @@ values ('your-email@bookoraph.com', 'super_admin', 'Founder / Platform Admin')
 on conflict (lower(email)) do update
 set role = excluded.role, is_active = true;`
 
-  const webhookUrlPreview = `${import.meta.env.VITE_SUPABASE_URL || "https://<project-ref>.supabase.co"}/functions/v1/xendit-webhook`
 
   return (
     <div className="dashboard-shell">
@@ -1352,39 +1396,216 @@ set role = excluded.role, is_active = true;`
               <article className="admin-card">
                 <div className="panel-heading">
                   <div>
-                    <h2>How to Activate Xendit Paywall Later</h2>
-                    <p>When you are ready to accept live GCash, Maya, Cards, and QRPH upgrades via Xendit:</p>
+                    <h2>Manual Payment Details & QR Codes</h2>
+                    <p>
+                      These accounts and QR codes appear automatically on every business owner&apos;s Plan &amp; Billing screen.
+                    </p>
                   </div>
                 </div>
-                <div className="admin-detail-grid">
-                  <div className="admin-kv">
-                    <span>1. Supabase Edge Function Secrets</span>
-                    <code>XENDIT_SECRET_KEY</code> and <code>XENDIT_CALLBACK_TOKEN</code>
-                  </div>
-                  <div className="admin-kv">
-                    <span>2. Xendit Invoice Webhook URL</span>
-                    <div className="admin-copy-row">
-                      <code>{webhookUrlPreview}</code>
-                      <button
-                        type="button"
-                        className="admin-copy-btn"
-                        onClick={() => void handleCopyText("Webhook URL", webhookUrlPreview)}
-                      >
-                        <Copy size={14} />
-                      </button>
+
+                <form onSubmit={(e) => void handleSaveBillingSettings(e)} style={{ display: "grid", gap: 16, marginTop: 14 }}>
+                  <div className="admin-detail-grid">
+                    {/* GCash */}
+                    <div className="admin-kv" style={{ display: "grid", gap: 8 }}>
+                      <span>GCash Account</span>
+                      <input
+                        className="admin-input"
+                        placeholder="GCash Account Name"
+                        value={billingSettings.gcash_name}
+                        disabled={!canMutate}
+                        onChange={(e) => setBillingSettings((p) => ({ ...p, gcash_name: e.target.value }))}
+                      />
+                      <input
+                        className="admin-input"
+                        placeholder="GCash Mobile Number (e.g. 0917 123 4567)"
+                        value={billingSettings.gcash_number}
+                        disabled={!canMutate}
+                        onChange={(e) => setBillingSettings((p) => ({ ...p, gcash_number: e.target.value }))}
+                      />
+                      {billingSettings.gcash_qr_url && (
+                        <div style={{ display: "grid", gap: 6 }}>
+                          <img
+                            src={billingSettings.gcash_qr_url}
+                            alt="GCash QR"
+                            style={{ width: 150, height: 150, objectFit: "contain", borderRadius: 10, border: "1px solid #E5E7EB", background: "#fff" }}
+                          />
+                          {canMutate && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setBillingSettings((p) => ({ ...p, gcash_qr_url: "" }))}
+                            >
+                              <Trash2 size={13} data-icon="inline-start" /> Remove GCash QR
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                      {canMutate && (
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 13, fontWeight: 600, color: "#FF6B57" }}>
+                          <Upload size={14} />
+                          <span>{uploadingQrChannel === "gcash" ? "Uploading…" : "Upload GCash QR Image"}</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            style={{ display: "none" }}
+                            disabled={uploadingQrChannel !== null}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0] || null
+                              e.target.value = ""
+                              void handleUploadQr("gcash", file)
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
+
+                    {/* Maya */}
+                    <div className="admin-kv" style={{ display: "grid", gap: 8 }}>
+                      <span>Maya Account</span>
+                      <input
+                        className="admin-input"
+                        placeholder="Maya Account Name"
+                        value={billingSettings.maya_name}
+                        disabled={!canMutate}
+                        onChange={(e) => setBillingSettings((p) => ({ ...p, maya_name: e.target.value }))}
+                      />
+                      <input
+                        className="admin-input"
+                        placeholder="Maya Mobile Number"
+                        value={billingSettings.maya_number}
+                        disabled={!canMutate}
+                        onChange={(e) => setBillingSettings((p) => ({ ...p, maya_number: e.target.value }))}
+                      />
+                      {billingSettings.maya_qr_url && (
+                        <div style={{ display: "grid", gap: 6 }}>
+                          <img
+                            src={billingSettings.maya_qr_url}
+                            alt="Maya QR"
+                            style={{ width: 150, height: 150, objectFit: "contain", borderRadius: 10, border: "1px solid #E5E7EB", background: "#fff" }}
+                          />
+                          {canMutate && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setBillingSettings((p) => ({ ...p, maya_qr_url: "" }))}
+                            >
+                              <Trash2 size={13} data-icon="inline-start" /> Remove Maya QR
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                      {canMutate && (
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 13, fontWeight: 600, color: "#FF6B57" }}>
+                          <Upload size={14} />
+                          <span>{uploadingQrChannel === "maya" ? "Uploading…" : "Upload Maya QR Image"}</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            style={{ display: "none" }}
+                            disabled={uploadingQrChannel !== null}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0] || null
+                              e.target.value = ""
+                              void handleUploadQr("maya", file)
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
+
+                    {/* Bank Transfer */}
+                    <div className="admin-kv" style={{ display: "grid", gap: 8 }}>
+                      <span>Bank Transfer (InstaPay)</span>
+                      <input
+                        className="admin-input"
+                        placeholder="Bank Name (e.g. BPI, BDO, SeaBank)"
+                        value={billingSettings.bank_name}
+                        disabled={!canMutate}
+                        onChange={(e) => setBillingSettings((p) => ({ ...p, bank_name: e.target.value }))}
+                      />
+                      <input
+                        className="admin-input"
+                        placeholder="Bank Account Name"
+                        value={billingSettings.bank_account_name}
+                        disabled={!canMutate}
+                        onChange={(e) => setBillingSettings((p) => ({ ...p, bank_account_name: e.target.value }))}
+                      />
+                      <input
+                        className="admin-input"
+                        placeholder="Bank Account Number"
+                        value={billingSettings.bank_account_number}
+                        disabled={!canMutate}
+                        onChange={(e) => setBillingSettings((p) => ({ ...p, bank_account_number: e.target.value }))}
+                      />
+                      {billingSettings.bank_qr_url && (
+                        <div style={{ display: "grid", gap: 6 }}>
+                          <img
+                            src={billingSettings.bank_qr_url}
+                            alt="Bank QR"
+                            style={{ width: 150, height: 150, objectFit: "contain", borderRadius: 10, border: "1px solid #E5E7EB", background: "#fff" }}
+                          />
+                          {canMutate && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setBillingSettings((p) => ({ ...p, bank_qr_url: "" }))}
+                            >
+                              <Trash2 size={13} data-icon="inline-start" /> Remove Bank QR
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                      {canMutate && (
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 13, fontWeight: 600, color: "#FF6B57" }}>
+                          <Upload size={14} />
+                          <span>{uploadingQrChannel === "bank" ? "Uploading…" : "Upload Bank QR Image"}</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            style={{ display: "none" }}
+                            disabled={uploadingQrChannel !== null}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0] || null
+                              e.target.value = ""
+                              void handleUploadQr("bank", file)
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
+
+                    {/* Support / Receipt Contact */}
+                    <div className="admin-kv" style={{ display: "grid", gap: 8 }}>
+                      <span>Where to Send Receipt &amp; Notes</span>
+                      <input
+                        className="admin-input"
+                        placeholder="Messenger link, Viber/SMS, or support email"
+                        value={billingSettings.support_contact}
+                        disabled={!canMutate}
+                        onChange={(e) => setBillingSettings((p) => ({ ...p, support_contact: e.target.value }))}
+                      />
+                      <textarea
+                        className="admin-input"
+                        rows={3}
+                        placeholder="Optional payment instructions (e.g. Verification takes 5-15 minutes)"
+                        value={billingSettings.instructions}
+                        disabled={!canMutate}
+                        onChange={(e) => setBillingSettings((p) => ({ ...p, instructions: e.target.value }))}
+                      />
                     </div>
                   </div>
-                  <div className="admin-kv">
-                    <span>3. Deploy Edge Functions</span>
-                    <code>supabase functions deploy xendit-create-checkout xendit-webhook</code>
-                  </div>
-                  <div className="admin-kv">
-                    <span>4. Client Upgrade Flow</span>
-                    <span>
-                      Business owners click Upgrade in Settings → Billing, pay on Xendit, and <code>xendit-webhook</code> automatically upgrades their plan & writes an audit log.
-                    </span>
-                  </div>
-                </div>
+
+                  {canMutate && (
+                    <div>
+                      <Button type="submit" disabled={savingBillingSettings || uploadingQrChannel !== null}>
+                        {savingBillingSettings ? "Saving…" : "Save Payment Details"}
+                      </Button>
+                    </div>
+                  )}
+                </form>
               </article>
             </div>
           )}

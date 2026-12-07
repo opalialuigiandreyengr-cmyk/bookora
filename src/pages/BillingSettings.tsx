@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useState } from "react"
 import type { User } from "@supabase/supabase-js"
-import { Check, Copy, RefreshCw, ShieldCheck, Wallet } from "lucide-react"
+import { Check, Copy, ExternalLink, RefreshCw, ShieldCheck, Wallet } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { OwnerStatusBadge } from "@/components/owner/OwnerDataPrimitives"
 import { showToast } from "@/components/ui/toast"
 import {
+  EMPTY_PLATFORM_BILLING_SETTINGS,
   fetchMySubscription,
+  fetchPlatformBillingSettings,
   fetchSubscriptionPlans,
   type OwnerSubscriptionInfo,
+  type PlatformBillingSettings,
   type SubscriptionPlanRow,
 } from "@/lib/admin"
 
@@ -32,16 +35,21 @@ export function BillingSettings({ user }: { user: User }) {
   const [loading, setLoading] = useState(true)
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlanRow | null>(null)
   const [selectedChannel, setSelectedChannel] = useState<(typeof MANUAL_CHANNELS)[number]["id"]>("gcash")
+  const [platformBilling, setPlatformBilling] = useState<PlatformBillingSettings>({
+    ...EMPTY_PLATFORM_BILLING_SETTINGS,
+  })
 
   const reloadBilling = useCallback(async () => {
     setLoading(true)
     try {
-      const [mySub, publicPlans] = await Promise.all([
+      const [mySub, publicPlans, nextBilling] = await Promise.all([
         fetchMySubscription(),
         fetchSubscriptionPlans(false),
+        fetchPlatformBillingSettings(),
       ])
       setSubscription(mySub)
       setPlans(publicPlans.filter((p) => p.is_public))
+      setPlatformBilling(nextBilling)
     } catch {
       // Ignore if preview user
     } finally {
@@ -62,6 +70,27 @@ export function BillingSettings({ user }: { user: User }) {
   const selectedChannelLabel =
     MANUAL_CHANNELS.find((c) => c.id === selectedChannel)?.label || "GCash"
   const referenceCode = selectedPlan ? buildReference(user.email, selectedPlan.code, billingCycle) : ""
+  const activeAccount =
+    selectedChannel === "gcash"
+      ? {
+          bankLabel: "",
+          name: platformBilling.gcash_name,
+          number: platformBilling.gcash_number,
+          qrUrl: platformBilling.gcash_qr_url,
+        }
+      : selectedChannel === "maya"
+        ? {
+            bankLabel: "",
+            name: platformBilling.maya_name,
+            number: platformBilling.maya_number,
+            qrUrl: platformBilling.maya_qr_url,
+          }
+        : {
+            bankLabel: platformBilling.bank_name,
+            name: platformBilling.bank_account_name,
+            number: platformBilling.bank_account_number,
+            qrUrl: platformBilling.bank_qr_url,
+          }
 
   const handleCopyDetails = async () => {
     if (!selectedPlan) return
@@ -180,23 +209,93 @@ export function BillingSettings({ user }: { user: User }) {
             ))}
           </div>
 
+          {(activeAccount.name || activeAccount.number || activeAccount.qrUrl) && (
+            <div
+              style={{
+                marginTop: 14,
+                padding: 14,
+                borderRadius: 12,
+                border: "1px solid #E5E7EB",
+                background: "#FAFAFB",
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 16,
+                alignItems: "center",
+              }}
+            >
+              {activeAccount.qrUrl && (
+                <img
+                  src={activeAccount.qrUrl}
+                  alt={`${selectedChannelLabel} QR`}
+                  style={{
+                    width: 170,
+                    height: 170,
+                    objectFit: "contain",
+                    borderRadius: 10,
+                    border: "1px solid #E5E7EB",
+                    background: "#FFFFFF",
+                  }}
+                />
+              )}
+              <div style={{ display: "grid", gap: 6, flex: 1, minWidth: 200 }}>
+                {activeAccount.bankLabel && (
+                  <small style={{ fontWeight: 700, color: "#64748B", textTransform: "uppercase" }}>
+                    {activeAccount.bankLabel}
+                  </small>
+                )}
+                {activeAccount.name && <strong style={{ fontSize: 15 }}>{activeAccount.name}</strong>}
+                {activeAccount.number && (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                    <code style={{ fontSize: 15, fontWeight: 700 }}>{activeAccount.number}</code>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(activeAccount.number)
+                        showToast(`${selectedChannelLabel} number copied!`, "success")
+                      }}
+                    >
+                      <Copy size={13} data-icon="inline-start" /> Copy
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           <ol style={{ margin: "14px 0", paddingLeft: 18, fontSize: 13.5, lineHeight: 1.7, color: "#475569" }}>
             <li>
               Transfer exactly <strong>{formatCurrency(selectedPrice)}</strong> via{" "}
-              <strong>{selectedChannelLabel}</strong>.
+              <strong>{selectedChannelLabel}</strong>
+              {activeAccount.number ? ` (${activeAccount.number})` : ""}.
             </li>
             <li>
               Include reference <strong>{referenceCode}</strong> in your transfer note or message.
             </li>
             <li>
-              Send your payment screenshot to Bookora PH support. Once verified, your plan updates here automatically.
+              Send your payment screenshot
+              {platformBilling.support_contact ? ` to ${platformBilling.support_contact}` : " to Bookora PH support"}.{" "}
+              {platformBilling.instructions || "Once verified, your plan updates here automatically."}
             </li>
           </ol>
 
-          <Button type="button" onClick={() => void handleCopyDetails()}>
-            <Copy size={14} data-icon="inline-start" />
-            Copy Payment Details
-          </Button>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <Button type="button" onClick={() => void handleCopyDetails()}>
+              <Copy size={14} data-icon="inline-start" />
+              Copy Payment Details
+            </Button>
+            {/^https?:\/\//i.test(platformBilling.support_contact || "") && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => window.open(platformBilling.support_contact, "_blank", "noopener,noreferrer")}
+              >
+                <ExternalLink size={14} data-icon="inline-start" />
+                Open Support Link
+              </Button>
+            )}
+          </div>
         </article>
       )}
 

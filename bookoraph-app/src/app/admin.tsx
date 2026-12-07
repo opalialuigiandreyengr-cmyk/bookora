@@ -1,4 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
+import { Image } from 'expo-image';
+import * as ImagePicker from 'expo-image-picker';
 import { Redirect, router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -56,6 +58,14 @@ import {
   type SubscriptionPlanRow,
   type UserSecurityLogRow,
 } from '@/lib/admin';
+import {
+  EMPTY_PLATFORM_BILLING_SETTINGS,
+  fetchPlatformBillingSettings,
+  savePlatformBillingSettings,
+  uploadPlatformBillingQr,
+  type ManualBillingChannelId,
+  type PlatformBillingSettings,
+} from '@/lib/billing';
 import { openExternalLink } from '@/lib/external-links';
 import { supabase } from '@/lib/supabase';
 import { useApp } from '@/providers/app-provider';
@@ -181,26 +191,89 @@ export default function AdminScreen() {
   const [newAdminNotes, setNewAdminNotes] = useState('');
   const [savingAdmin, setSavingAdmin] = useState(false);
 
+  // Manual Payment Details & QR
+  const [billingSettings, setBillingSettings] = useState<PlatformBillingSettings>({
+    ...EMPTY_PLATFORM_BILLING_SETTINGS,
+  });
+  const [savingBillingSettings, setSavingBillingSettings] = useState(false);
+  const [uploadingQrChannel, setUploadingQrChannel] = useState<ManualBillingChannelId | null>(null);
+
   const canMutate = adminContext.role === 'super_admin' || adminContext.role === 'admin';
   const isSuperAdmin = adminContext.role === 'super_admin';
 
   const loadOverview = useCallback(async () => {
     setOverviewLoading(true);
     try {
-      const [nextStats, logsRes, planRows] = await Promise.all([
+      const [nextStats, logsRes, planRows, nextBillingSettings] = await Promise.all([
         fetchAdminOverviewStats(),
         fetchAdminAuditLogs({ limit: 6, offset: 0 }),
         fetchSubscriptionPlans(true),
+        fetchPlatformBillingSettings(),
       ]);
       setStats(nextStats);
       setRecentLogs(logsRes.rows);
       setPlans(planRows);
+      setBillingSettings(nextBillingSettings);
     } catch (err) {
       Alert.alert('Unable to load overview', err instanceof Error ? err.message : 'Please try again.');
     } finally {
       setOverviewLoading(false);
     }
   }, []);
+
+  const handlePickAndUploadQr = async (channel: ManualBillingChannelId) => {
+    if (!canMutate || uploadingQrChannel) return;
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Photo access needed', 'Allow photo access to upload a payment QR image.');
+        return;
+      }
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.88,
+      });
+      const asset = picked.assets?.[0];
+      if (picked.canceled || !asset) return;
+      if (asset.fileSize && asset.fileSize > 5 * 1024 * 1024) {
+        Alert.alert('Image too large', 'Choose a QR image smaller than 5 MB.');
+        return;
+      }
+      setUploadingQrChannel(channel);
+      const res = await uploadPlatformBillingQr(channel, {
+        uri: asset.uri,
+        mimeType: asset.mimeType || 'image/png',
+      });
+      if (res.error || !res.url) {
+        Alert.alert('Upload failed', res.error || 'Could not upload QR image.');
+        return;
+      }
+      const key =
+        channel === 'gcash' ? 'gcash_qr_url' : channel === 'maya' ? 'maya_qr_url' : 'bank_qr_url';
+      setBillingSettings((prev) => ({ ...prev, [key]: res.url! }));
+      Alert.alert('QR uploaded', `${channel.toUpperCase()} QR ready — tap Save payment details to publish.`);
+    } catch (err) {
+      Alert.alert('Upload failed', err instanceof Error ? err.message : 'Please try again.');
+    } finally {
+      setUploadingQrChannel(null);
+    }
+  };
+
+  const handleSaveBillingSettings = async () => {
+    if (!canMutate) return;
+    setSavingBillingSettings(true);
+    try {
+      const res = await savePlatformBillingSettings(billingSettings);
+      if (!res.ok) {
+        Alert.alert('Save failed', res.error || 'Could not save payment details.');
+        return;
+      }
+      Alert.alert('Saved', 'Manual payment details & QR codes are now live for all business owners.');
+    } finally {
+      setSavingBillingSettings(false);
+    }
+  };
 
   const loadClients = useCallback(async () => {
     setClientsLoading(true);
@@ -989,6 +1062,172 @@ on conflict (lower(email)) do update set role = excluded.role, is_active = true;
                 />
               ))}
             </NativeListGroup>
+
+            {/* Manual Payment Details & QR Codes */}
+            <Card style={styles.cardGap}>
+              <Text style={styles.cardTitle}>Manual payment details & QR codes</Text>
+              <Text style={styles.mutedSmall}>
+                Shown automatically on every business owner&apos;s Plan &amp; Billing screen.
+              </Text>
+
+              <Text style={styles.sectionCaps}>GCash</Text>
+              <Field
+                label="GCash account name"
+                placeholder="e.g. Juan Dela Cruz"
+                value={billingSettings.gcash_name}
+                onChangeText={(v) => setBillingSettings((p) => ({ ...p, gcash_name: v }))}
+              />
+              <Field
+                label="GCash number"
+                keyboardType="phone-pad"
+                placeholder="e.g. 0917 123 4567"
+                value={billingSettings.gcash_number}
+                onChangeText={(v) => setBillingSettings((p) => ({ ...p, gcash_number: v }))}
+              />
+              {billingSettings.gcash_qr_url ? (
+                <View style={styles.qrPreviewBox}>
+                  <Image
+                    source={{ uri: billingSettings.gcash_qr_url }}
+                    style={styles.qrPreviewImg}
+                    contentFit="contain"
+                  />
+                  {canMutate ? (
+                    <Button
+                      label="Remove GCash QR"
+                      icon="trash-outline"
+                      secondary
+                      compact
+                      onPress={() => setBillingSettings((p) => ({ ...p, gcash_qr_url: '' }))}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
+              {canMutate ? (
+                <Button
+                  label={uploadingQrChannel === 'gcash' ? 'Uploading GCash QR…' : 'Upload GCash QR image'}
+                  icon="qr-code-outline"
+                  secondary
+                  compact
+                  disabled={uploadingQrChannel !== null}
+                  onPress={() => void handlePickAndUploadQr('gcash')}
+                />
+              ) : null}
+
+              <Text style={[styles.sectionCaps, { marginTop: 8 }]}>Maya</Text>
+              <Field
+                label="Maya account name"
+                placeholder="e.g. Juan Dela Cruz"
+                value={billingSettings.maya_name}
+                onChangeText={(v) => setBillingSettings((p) => ({ ...p, maya_name: v }))}
+              />
+              <Field
+                label="Maya number"
+                keyboardType="phone-pad"
+                placeholder="e.g. 0917 123 4567"
+                value={billingSettings.maya_number}
+                onChangeText={(v) => setBillingSettings((p) => ({ ...p, maya_number: v }))}
+              />
+              {billingSettings.maya_qr_url ? (
+                <View style={styles.qrPreviewBox}>
+                  <Image
+                    source={{ uri: billingSettings.maya_qr_url }}
+                    style={styles.qrPreviewImg}
+                    contentFit="contain"
+                  />
+                  {canMutate ? (
+                    <Button
+                      label="Remove Maya QR"
+                      icon="trash-outline"
+                      secondary
+                      compact
+                      onPress={() => setBillingSettings((p) => ({ ...p, maya_qr_url: '' }))}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
+              {canMutate ? (
+                <Button
+                  label={uploadingQrChannel === 'maya' ? 'Uploading Maya QR…' : 'Upload Maya QR image'}
+                  icon="qr-code-outline"
+                  secondary
+                  compact
+                  disabled={uploadingQrChannel !== null}
+                  onPress={() => void handlePickAndUploadQr('maya')}
+                />
+              ) : null}
+
+              <Text style={[styles.sectionCaps, { marginTop: 8 }]}>Bank transfer (InstaPay)</Text>
+              <Field
+                label="Bank name"
+                placeholder="e.g. BPI, BDO, UnionBank, SeaBank"
+                value={billingSettings.bank_name}
+                onChangeText={(v) => setBillingSettings((p) => ({ ...p, bank_name: v }))}
+              />
+              <Field
+                label="Bank account name"
+                placeholder="Account holder name"
+                value={billingSettings.bank_account_name}
+                onChangeText={(v) => setBillingSettings((p) => ({ ...p, bank_account_name: v }))}
+              />
+              <Field
+                label="Bank account number"
+                placeholder="Account number"
+                value={billingSettings.bank_account_number}
+                onChangeText={(v) => setBillingSettings((p) => ({ ...p, bank_account_number: v }))}
+              />
+              {billingSettings.bank_qr_url ? (
+                <View style={styles.qrPreviewBox}>
+                  <Image
+                    source={{ uri: billingSettings.bank_qr_url }}
+                    style={styles.qrPreviewImg}
+                    contentFit="contain"
+                  />
+                  {canMutate ? (
+                    <Button
+                      label="Remove Bank QR"
+                      icon="trash-outline"
+                      secondary
+                      compact
+                      onPress={() => setBillingSettings((p) => ({ ...p, bank_qr_url: '' }))}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
+              {canMutate ? (
+                <Button
+                  label={uploadingQrChannel === 'bank' ? 'Uploading Bank QR…' : 'Upload Bank QR image'}
+                  icon="qr-code-outline"
+                  secondary
+                  compact
+                  disabled={uploadingQrChannel !== null}
+                  onPress={() => void handlePickAndUploadQr('bank')}
+                />
+              ) : null}
+
+              <Text style={[styles.sectionCaps, { marginTop: 8 }]}>Receipt & support contact</Text>
+              <Field
+                label="Where to send payment receipt"
+                placeholder="Messenger link, Viber/SMS, or email"
+                value={billingSettings.support_contact}
+                onChangeText={(v) => setBillingSettings((p) => ({ ...p, support_contact: v }))}
+              />
+              <Field
+                label="Optional instructions"
+                placeholder="e.g. Verification takes 5–15 minutes"
+                value={billingSettings.instructions}
+                onChangeText={(v) => setBillingSettings((p) => ({ ...p, instructions: v }))}
+                multiline
+              />
+
+              {canMutate ? (
+                <Button
+                  label={savingBillingSettings ? 'Saving…' : 'Save payment details'}
+                  icon="checkmark-circle-outline"
+                  disabled={savingBillingSettings || uploadingQrChannel !== null}
+                  onPress={() => void handleSaveBillingSettings()}
+                />
+              ) : null}
+            </Card>
 
             <NativeListGroup title="Admins">
               {adminsLoading ? (
@@ -1903,5 +2142,20 @@ const styles = StyleSheet.create({
     letterSpacing: 0.9,
     textTransform: 'uppercase',
     paddingHorizontal: 6,
+  },
+  qrPreviewBox: {
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: '#FAFAFB',
+  },
+  qrPreviewImg: {
+    width: 180,
+    height: 180,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
   },
 });
