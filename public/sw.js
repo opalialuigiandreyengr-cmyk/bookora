@@ -1,4 +1,4 @@
-const VERSION = "bookora-pwa-v26"
+const VERSION = "bookora-pwa-v27"
 const SHELL_CACHE = `${VERSION}-shell`
 const RUNTIME_CACHE = `${VERSION}-runtime`
 const APP_SHELL = ["/", "/index.html", "/manifest.webmanifest", "/assets/bookora-icon.svg"]

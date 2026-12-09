@@ -124,17 +124,29 @@ export default function Dashboard() {
     return map;
   }, [appointments]);
 
-  // Per-month sales stats helper: combines paid transactions with booked appointment fallback
+  // Per-month sales stats helper: separates Completed/Paid sales from Approved (not yet completed)
   const salesByMonth = useMemo(() => {
+    const paidByAppointmentId = new Map<string, number>();
+    for (const p of payments) {
+      if (p.status !== 'paid' || p.transaction_type === 'refund' || !p.appointment_id) continue;
+      paidByAppointmentId.set(
+        p.appointment_id,
+        (paidByAppointmentId.get(p.appointment_id) ?? 0) + Number(p.amount || 0)
+      );
+    }
+
     const map = new Map<
       string,
       {
         monthKey: string;
         paidSales: number;
         paidCount: number;
+        completedSales: number;
+        approvedSales: number;
         bookedSales: number;
         bookingsCount: number;
         completedCount: number;
+        approvedCount: number;
       }
     >();
 
@@ -145,9 +157,12 @@ export default function Dashboard() {
           monthKey: key,
           paidSales: 0,
           paidCount: 0,
+          completedSales: 0,
+          approvedSales: 0,
           bookedSales: 0,
           bookingsCount: 0,
           completedCount: 0,
+          approvedCount: 0,
         };
         map.set(key, entry);
       }
@@ -159,9 +174,18 @@ export default function Dashboard() {
       const key = appt.appointment_date.slice(0, 7);
       if (!key) continue;
       const entry = ensure(key);
+      const apptAmount = appt.final_total_amount ?? parseAmount(appt.total_price);
+      const apptPaid = paidByAppointmentId.get(appt.id) ?? 0;
       entry.bookingsCount += 1;
-      if (appt.status === 'completed') entry.completedCount += 1;
-      entry.bookedSales += appt.final_total_amount ?? parseAmount(appt.total_price);
+      entry.bookedSales += apptAmount;
+
+      if (appt.status === 'completed') {
+        entry.completedCount += 1;
+        entry.completedSales += apptPaid > 0 ? apptPaid : apptAmount;
+      } else if (appt.status === 'approved') {
+        entry.approvedCount += 1;
+        entry.approvedSales += apptPaid > 0 ? apptPaid : apptAmount;
+      }
     }
 
     for (const p of payments) {
@@ -170,44 +194,56 @@ export default function Dashboard() {
       const key = linkedMonth || manilaMonthPrefix(p.created_at);
       if (!key) continue;
       const entry = ensure(key);
-      entry.paidSales += Number(p.amount || 0);
+      const amt = Number(p.amount || 0);
+      entry.paidSales += amt;
       entry.paidCount += 1;
+      // Add unlinked paid transactions directly into completedSales
+      if (!p.appointment_id || !appointmentMonthById.has(p.appointment_id)) {
+        entry.completedSales += amt;
+      }
     }
 
     return map;
   }, [appointmentMonthById, appointments, payments]);
 
-  const getMonthSummary = (key: string) => {
+  const buildMonthSummary = (key: string) => {
     const entry = salesByMonth.get(key);
     const paidSales = entry?.paidSales ?? 0;
     const paidCount = entry?.paidCount ?? 0;
+    const completedSales = entry?.completedSales ?? 0;
+    const approvedSales = entry?.approvedSales ?? 0;
     const bookedSales = entry?.bookedSales ?? 0;
     const bookingsCount = entry?.bookingsCount ?? 0;
     const completedCount = entry?.completedCount ?? 0;
-    const sales = paidSales > 0 ? paidSales : bookedSales;
+    const approvedCount = entry?.approvedCount ?? 0;
+    const combinedSales = completedSales + approvedSales;
+    const sales = combinedSales > 0 ? combinedSales : paidSales > 0 ? paidSales : bookedSales;
     const source: 'paid' | 'booked' = paidSales > 0 ? 'paid' : 'booked';
     const avg =
       paidSales > 0 && paidCount > 0
         ? Math.round(paidSales / paidCount)
         : bookingsCount > 0
-          ? Math.round(bookedSales / bookingsCount)
+          ? Math.round(sales / bookingsCount)
           : 0;
     return {
       monthKey: key,
       shortLabel: formatMonthShort(key),
       fullLabel: formatMonthFull(key),
       sales,
+      completedSales,
+      approvedSales,
       paidSales,
       bookedSales,
       source,
       bookingsCount,
       completedCount,
+      approvedCount,
       avgTicket: avg,
       isCurrentMonth: key === monthPrefix,
     };
   };
 
-  const currentMonthSales = getMonthSummary(monthPrefix);
+  const currentMonthSales = buildMonthSummary(monthPrefix);
   const monthRevenue = currentMonthSales.sales;
   const avgTicket = currentMonthSales.avgTicket;
 
@@ -219,27 +255,34 @@ export default function Dashboard() {
         const entry = salesByMonth.get(key);
         const paidSales = entry?.paidSales ?? 0;
         const paidCount = entry?.paidCount ?? 0;
+        const completedSales = entry?.completedSales ?? 0;
+        const approvedSales = entry?.approvedSales ?? 0;
         const bookedSales = entry?.bookedSales ?? 0;
         const bookingsCount = entry?.bookingsCount ?? 0;
         const completedCount = entry?.completedCount ?? 0;
-        const sales = paidSales > 0 ? paidSales : bookedSales;
+        const approvedCount = entry?.approvedCount ?? 0;
+        const combinedSales = completedSales + approvedSales;
+        const sales = combinedSales > 0 ? combinedSales : paidSales > 0 ? paidSales : bookedSales;
         const source: 'paid' | 'booked' = paidSales > 0 ? 'paid' : 'booked';
         const avg =
           paidSales > 0 && paidCount > 0
             ? Math.round(paidSales / paidCount)
             : bookingsCount > 0
-              ? Math.round(bookedSales / bookingsCount)
+              ? Math.round(sales / bookingsCount)
               : 0;
         return {
           monthKey: key,
           shortLabel: formatMonthShort(key),
           fullLabel: formatMonthFull(key),
           sales,
+          completedSales,
+          approvedSales,
           paidSales,
           bookedSales,
           source,
           bookingsCount,
           completedCount,
+          approvedCount,
           avgTicket: avg,
           isCurrentMonth: key === monthPrefix,
         };
@@ -264,9 +307,11 @@ export default function Dashboard() {
   const prevMonthKey = shiftMonthKey(activeSalesMonth.monthKey, -1);
   const prevMonthEntry = salesByMonth.get(prevMonthKey);
   const prevMonthSales = prevMonthEntry
-    ? prevMonthEntry.paidSales > 0
-      ? prevMonthEntry.paidSales
-      : prevMonthEntry.bookedSales
+    ? prevMonthEntry.completedSales + prevMonthEntry.approvedSales > 0
+      ? prevMonthEntry.completedSales + prevMonthEntry.approvedSales
+      : prevMonthEntry.paidSales > 0
+        ? prevMonthEntry.paidSales
+        : prevMonthEntry.bookedSales
     : 0;
   const monthOverMonthPct =
     prevMonthSales > 0
@@ -367,24 +412,24 @@ export default function Dashboard() {
     return [
       {
         key: 'approved',
-        label: 'Approved',
+        label: 'Approved (not done)',
         count: counts.approved,
         pct: Math.round((counts.approved / total) * 100),
-        color: '#059669',
+        color: '#F59E0B',
       },
       {
         key: 'pending',
         label: 'Pending',
         count: counts.pending,
         pct: Math.round((counts.pending / total) * 100),
-        color: '#D97706',
+        color: '#6366F1',
       },
       {
         key: 'completed',
         label: 'Completed',
         count: counts.completed,
         pct: Math.round((counts.completed / total) * 100),
-        color: '#0CA678',
+        color: '#059669',
       },
       {
         key: 'cancelled',
@@ -712,12 +757,9 @@ export default function Dashboard() {
               </View>
               <Text style={styles.monthlyHeroValue}>{money(activeSalesMonth.sales)}</Text>
               <Text style={styles.monthlyHeroSub}>
-                {activeSalesMonth.fullLabel} · {activeSalesMonth.bookingsCount}{' '}
-                {activeSalesMonth.bookingsCount === 1 ? 'booking' : 'bookings'}
-                {activeSalesMonth.paidSales > 0 &&
-                activeSalesMonth.bookedSales > 0 &&
-                activeSalesMonth.paidSales !== activeSalesMonth.bookedSales
-                  ? ` · Booked ${money(activeSalesMonth.bookedSales)}`
+                {activeSalesMonth.fullLabel} · Done {money(activeSalesMonth.completedSales)}
+                {activeSalesMonth.approvedSales > 0
+                  ? ` · Approved ${money(activeSalesMonth.approvedSales)}`
                   : ''}
               </Text>
             </View>
@@ -750,7 +792,19 @@ export default function Dashboard() {
             </View>
           </View>
 
-          {/* Tappable 6-Month Bar Chart */}
+          {/* Bar Legend */}
+          <View style={styles.monthlyLegendRow}>
+            <View style={styles.monthlyLegendItem}>
+              <View style={[styles.statusDot, { backgroundColor: colors.navy }]} />
+              <Text style={styles.monthlyLegendText}>Completed</Text>
+            </View>
+            <View style={styles.monthlyLegendItem}>
+              <View style={[styles.statusDot, { backgroundColor: '#F59E0B' }]} />
+              <Text style={styles.monthlyLegendText}>Approved (not completed)</Text>
+            </View>
+          </View>
+
+          {/* Tappable 6-Month Stacked Bar Chart */}
           <View style={styles.barChartRow}>
             {monthlySalesSeries.map((item) => {
               const isSelected = item.monthKey === activeSalesMonth.monthKey;
@@ -760,6 +814,12 @@ export default function Dashboard() {
                 item.sales >= 1000
                   ? `${(item.sales / 1000).toFixed(item.sales >= 10000 ? 0 : 1)}k`
                   : String(item.sales);
+              const completedPart =
+                item.completedSales > 0
+                  ? item.completedSales
+                  : item.approvedSales === 0 && item.sales > 0
+                    ? item.sales
+                    : 0;
               return (
                 <Pressable
                   key={item.monthKey}
@@ -778,20 +838,33 @@ export default function Dashboard() {
                     {item.sales > 0 ? shortVal : ''}
                   </Text>
                   <View style={styles.barTrack}>
-                    <View
-                      style={[
-                        styles.barFill,
-                        {
-                          height: `${heightPct}%`,
-                          backgroundColor:
-                            item.sales === 0
-                              ? '#E2E8F0'
-                              : isSelected
-                                ? colors.coral
-                                : colors.navy,
-                        },
-                      ]}
-                    />
+                    {item.sales === 0 ? (
+                      <View
+                        style={[
+                          styles.barFill,
+                          { height: '6%', backgroundColor: '#E2E8F0' },
+                        ]}
+                      />
+                    ) : (
+                      <View style={[styles.stackedBarWrap, { height: `${heightPct}%` }]}>
+                        {item.approvedSales > 0 ? (
+                          <View
+                            style={{
+                              flex: item.approvedSales,
+                              backgroundColor: '#F59E0B',
+                            }}
+                          />
+                        ) : null}
+                        {completedPart > 0 ? (
+                          <View
+                            style={{
+                              flex: completedPart,
+                              backgroundColor: isSelected ? colors.coral : colors.navy,
+                            }}
+                          />
+                        ) : null}
+                      </View>
+                    )}
                   </View>
                   <Text
                     style={[
@@ -830,8 +903,11 @@ export default function Dashboard() {
                       {item.fullLabel}
                     </Text>
                     <Text style={styles.monthlyRowMeta}>
-                      {item.bookingsCount} {item.bookingsCount === 1 ? 'booking' : 'bookings'}
-                      {item.completedCount > 0 ? ` · ${item.completedCount} done` : ''}
+                      {item.completedCount} done
+                      {item.approvedCount > 0 ? ` · ${item.approvedCount} approved` : ''}
+                      {item.completedCount === 0 && item.approvedCount === 0
+                        ? ` · ${item.bookingsCount} ${item.bookingsCount === 1 ? 'booking' : 'bookings'}`
+                        : ''}
                     </Text>
                   </View>
                   <View style={styles.monthlyRowRight}>
@@ -843,7 +919,11 @@ export default function Dashboard() {
                     >
                       {money(item.sales)}
                     </Text>
-                    {item.avgTicket > 0 ? (
+                    {item.approvedSales > 0 ? (
+                      <Text style={styles.monthlyRowApproved}>
+                        {money(item.approvedSales)} approved
+                      </Text>
+                    ) : item.avgTicket > 0 ? (
                       <Text style={styles.monthlyRowAvg}>Avg {money(item.avgTicket)}</Text>
                     ) : null}
                   </View>
@@ -1517,6 +1597,32 @@ const styles = StyleSheet.create({
   monthlyRowAvg: {
     fontSize: 10,
     color: colors.muted,
+  },
+  monthlyRowApproved: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#D97706',
+  },
+  monthlyLegendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  monthlyLegendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  monthlyLegendText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.muted,
+  },
+  stackedBarWrap: {
+    width: '100%',
+    borderRadius: 6,
+    overflow: 'hidden',
   },
   monthlyFooterRow: {
     flexDirection: 'row',
