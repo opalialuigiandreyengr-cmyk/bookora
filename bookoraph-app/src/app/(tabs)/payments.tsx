@@ -27,6 +27,7 @@ const money = (amount: number, currency = 'PHP') =>
 const METHODS: Payment['method'][] = ['cash', 'e_wallet', 'bank_transfer', 'card', 'other'];
 const TYPES: Payment['transaction_type'][] = ['payment', 'deposit', 'refund', 'adjustment'];
 const STATUSES: Payment['status'][] = ['paid', 'pending', 'failed', 'refunded'];
+const PAGE_SIZE = 15;
 
 export default function Payments() {
   const {
@@ -44,6 +45,7 @@ export default function Payments() {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | Payment['status']>('all');
   const [methodFilter, setMethodFilter] = useState<'all' | Payment['method']>('all');
+  const [page, setPage] = useState(1);
   const [formOpen, setFormOpen] = useState(false);
   const [selectedReceipt, setSelectedReceipt] = useState<Payment | null>(null);
   const [saving, setSaving] = useState(false);
@@ -80,6 +82,14 @@ export default function Payments() {
       ].some((val) => val.toLowerCase().includes(q));
     });
   }, [payments, query, statusFilter, methodFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const paginatedVisible = useMemo(
+    () => visible.slice(pageStart, pageStart + PAGE_SIZE),
+    [visible, pageStart]
+  );
 
   const paidTotal = useMemo(
     () =>
@@ -318,14 +328,24 @@ export default function Payments() {
           </View>
         </View>
 
-        <SearchField value={query} onChangeText={setQuery} placeholder="Search clients, methods, or notes" />
+        <SearchField
+          value={query}
+          onChangeText={(text) => {
+            setQuery(text);
+            setPage(1);
+          }}
+          placeholder="Search clients, methods, or notes"
+        />
 
         {/* Status Filters */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
           {(['all', ...STATUSES] as const).map((st) => (
             <Pressable
               key={st}
-              onPress={() => setStatusFilter(st)}
+              onPress={() => {
+                setStatusFilter(st);
+                setPage(1);
+              }}
               style={[styles.filterPill, statusFilter === st && styles.filterPillActive]}
             >
               <Text style={[styles.filterPillText, statusFilter === st && styles.filterPillTextActive]}>
@@ -340,7 +360,10 @@ export default function Payments() {
           {(['all', ...METHODS] as const).map((m) => (
             <Pressable
               key={m}
-              onPress={() => setMethodFilter(m)}
+              onPress={() => {
+                setMethodFilter(m);
+                setPage(1);
+              }}
               style={[styles.filterPill, methodFilter === m && styles.filterPillActiveNavy]}
             >
               <Text style={[styles.filterPillText, methodFilter === m && styles.filterPillTextActive]}>
@@ -352,7 +375,7 @@ export default function Payments() {
 
         {/* Payment List */}
         <View style={styles.list}>
-          {visible.map((payment) => {
+          {paginatedVisible.map((payment) => {
             const appt = appointments.find((a) => a.id === payment.appointment_id);
             const initials =
               payment.client_name
@@ -409,6 +432,47 @@ export default function Payments() {
             );
           })}
         </View>
+
+        {totalPages > 1 ? (
+          <View style={styles.paginationBar}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Previous page"
+              disabled={currentPage <= 1}
+              onPress={() => setPage((p) => Math.max(1, Math.min(p, totalPages) - 1))}
+              style={({ pressed }) => [
+                styles.pageBtn,
+                currentPage <= 1 && styles.btnDisabled,
+                pressed && currentPage > 1 && styles.pressed,
+              ]}
+            >
+              <Ionicons name="chevron-back" size={15} color={colors.ink} />
+              <Text style={styles.pageBtnText}>Prev</Text>
+            </Pressable>
+            <View style={styles.pageInfo}>
+              <Text style={styles.pageInfoPrimary}>
+                Page {currentPage} of {totalPages}
+              </Text>
+              <Text style={styles.pageInfoSub}>
+                {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, visible.length)} of {visible.length}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Next page"
+              disabled={currentPage >= totalPages}
+              onPress={() => setPage((p) => Math.min(totalPages, Math.min(p, totalPages) + 1))}
+              style={({ pressed }) => [
+                styles.pageBtn,
+                currentPage >= totalPages && styles.btnDisabled,
+                pressed && currentPage < totalPages && styles.pressed,
+              ]}
+            >
+              <Text style={styles.pageBtnText}>Next</Text>
+              <Ionicons name="chevron-forward" size={15} color={colors.ink} />
+            </Pressable>
+          </View>
+        ) : null}
 
         {!visible.length ? (
           <EmptyState
@@ -1099,5 +1163,41 @@ const styles = StyleSheet.create({
   },
   btnDisabled: {
     opacity: 0.5,
+  },
+  paginationBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingTop: 4,
+    paddingBottom: 8,
+  },
+  pageBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: '#FFFFFF',
+  },
+  pageBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  pageInfo: {
+    alignItems: 'center',
+  },
+  pageInfoPrimary: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  pageInfoSub: {
+    fontSize: 11,
+    color: colors.muted,
   },
 });

@@ -26,6 +26,7 @@ import { colors, radius, space } from '@/theme';
 import type { Appointment, Client } from '@/types';
 
 const QUICK_TAGS = ['regular', 'VIP', 'returning', 'bridal', 'new'];
+const PAGE_SIZE = 15;
 
 const parsePrice = (raw?: string, finalAmount?: number | null) => {
   if (finalAmount != null) return Number(finalAmount) || 0;
@@ -59,6 +60,7 @@ export default function Clients() {
   } = useApp();
 
   const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -146,6 +148,14 @@ export default function Clients() {
       );
     });
   }, [clients, query]);
+
+  const totalPages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const paginatedVisible = useMemo(
+    () => visible.slice(pageStart, pageStart + PAGE_SIZE),
+    [visible, pageStart]
+  );
 
   const openNewClient = () => {
     clientSheetProgress.stopAnimation();
@@ -389,10 +399,17 @@ export default function Clients() {
           </Card>
         ) : null}
 
-        <SearchField value={query} onChangeText={setQuery} placeholder="Search name, email, phone, or tag" />
+        <SearchField
+          value={query}
+          onChangeText={(text) => {
+            setQuery(text);
+            setPage(1);
+          }}
+          placeholder="Search name, email, phone, or tag"
+        />
 
         <View style={styles.list}>
-          {visible.map((client) => {
+          {paginatedVisible.map((client) => {
             const initials = client.full_name
               .split(/\s+/)
               .map((part) => part[0])
@@ -440,6 +457,47 @@ export default function Clients() {
             );
           })}
         </View>
+
+        {totalPages > 1 ? (
+          <View style={styles.paginationBar}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Previous page"
+              disabled={currentPage <= 1}
+              onPress={() => setPage((p) => Math.max(1, Math.min(p, totalPages) - 1))}
+              style={({ pressed }) => [
+                styles.pageBtn,
+                currentPage <= 1 && styles.pageBtnDisabled,
+                pressed && currentPage > 1 && styles.pressed,
+              ]}
+            >
+              <Ionicons name="chevron-back" size={15} color={colors.ink} />
+              <Text style={styles.pageBtnText}>Prev</Text>
+            </Pressable>
+            <View style={styles.pageInfo}>
+              <Text style={styles.pageInfoPrimary}>
+                Page {currentPage} of {totalPages}
+              </Text>
+              <Text style={styles.pageInfoSub}>
+                {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, visible.length)} of {visible.length}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Next page"
+              disabled={currentPage >= totalPages}
+              onPress={() => setPage((p) => Math.min(totalPages, Math.min(p, totalPages) + 1))}
+              style={({ pressed }) => [
+                styles.pageBtn,
+                currentPage >= totalPages && styles.pageBtnDisabled,
+                pressed && currentPage < totalPages && styles.pressed,
+              ]}
+            >
+              <Text style={styles.pageBtnText}>Next</Text>
+              <Ionicons name="chevron-forward" size={15} color={colors.ink} />
+            </Pressable>
+          </View>
+        ) : null}
 
         {!visible.length ? (
           <EmptyState
@@ -1123,4 +1181,28 @@ const styles = StyleSheet.create({
   blockToggleTitle: { color: colors.ink, fontSize: 14, fontWeight: '700' },
   blockToggleSub: { color: colors.muted, fontSize: 12, marginTop: 2 },
   formFooter: { flexDirection: 'row', gap: space.sm, marginTop: space.sm },
+  paginationBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingTop: 4,
+    paddingBottom: 8,
+  },
+  pageBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: '#FFFFFF',
+  },
+  pageBtnDisabled: { opacity: 0.45 },
+  pageBtnText: { fontSize: 12.5, fontWeight: '700', color: colors.ink },
+  pageInfo: { alignItems: 'center' },
+  pageInfoPrimary: { fontSize: 12.5, fontWeight: '700', color: colors.ink },
+  pageInfoSub: { fontSize: 11, color: colors.muted },
 });
