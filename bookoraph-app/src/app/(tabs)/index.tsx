@@ -13,6 +13,33 @@ import { useApp } from '@/providers/app-provider';
 import { colors, radius, space } from '@/theme';
 
 const todayKey = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+const manilaMonthPrefix = (iso?: string | null) => {
+  if (!iso) return '';
+  if (/^\d{4}-\d{2}/.test(iso) && iso.length <= 10) return iso.slice(0, 7);
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso.slice(0, 7);
+  return parsed.toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' }).slice(0, 7);
+};
+const shiftMonthKey = (monthKey: string, deltaMonths: number) => {
+  const [y, m] = monthKey.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + deltaMonths, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+};
+const formatMonthShort = (monthKey: string) => {
+  const [y, m] = monthKey.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', {
+    month: 'short',
+    timeZone: 'UTC',
+  });
+};
+const formatMonthFull = (monthKey: string) => {
+  const [y, m] = monthKey.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+};
 const money = (value: number) =>
   value.toLocaleString('en-PH', { style: 'currency', currency: 'PHP', maximumFractionDigits: 0 });
 
@@ -46,6 +73,8 @@ export default function Dashboard() {
 
   const [showNewAppointment, setShowNewAppointment] = useState(false);
   const [chartMode, setChartMode] = useState<'bookings' | 'revenue'>('bookings');
+  const [salesWindowEndMonth, setSalesWindowEndMonth] = useState(() => todayKey().slice(0, 7));
+  const [selectedSalesMonth, setSelectedSalesMonth] = useState(() => todayKey().slice(0, 7));
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
 
   const userMetadata = session?.user.user_metadata ?? {};
@@ -87,36 +116,171 @@ export default function Dashboard() {
     [appointments, monthPrefix]
   );
 
-  const paidPaymentsThisMonth = useMemo(
-    () =>
-      payments.filter(
-        (item) =>
-          item.status === 'paid' &&
-          item.transaction_type !== 'refund' &&
-          item.created_at.startsWith(monthPrefix)
-      ),
-    [payments, monthPrefix]
-  );
-
-  const monthRevenue = useMemo(
-    () => paidPaymentsThisMonth.reduce((sum, item) => sum + Number(item.amount || 0), 0),
-    [paidPaymentsThisMonth]
-  );
-
-  const avgTicket = useMemo(() => {
-    if (paidPaymentsThisMonth.length > 0) {
-      return Math.round(monthRevenue / paidPaymentsThisMonth.length);
+  const appointmentMonthById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const appt of appointments) {
+      map.set(appt.id, appt.appointment_date.slice(0, 7));
     }
-    const activeMonthAppts = monthAppointments.filter(
-      (item) => !['cancelled', 'no_show'].includes(item.status)
-    );
-    if (!activeMonthAppts.length) return 0;
-    const total = activeMonthAppts.reduce(
-      (sum, item) => sum + (item.final_total_amount ?? parseAmount(item.total_price)),
-      0
-    );
-    return Math.round(total / activeMonthAppts.length);
-  }, [monthAppointments, monthRevenue, paidPaymentsThisMonth]);
+    return map;
+  }, [appointments]);
+
+  // Per-month sales stats helper: combines paid transactions with booked appointment fallback
+  const salesByMonth = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        monthKey: string;
+        paidSales: number;
+        paidCount: number;
+        bookedSales: number;
+        bookingsCount: number;
+        completedCount: number;
+      }
+    >();
+
+    const ensure = (key: string) => {
+      let entry = map.get(key);
+      if (!entry) {
+        entry = {
+          monthKey: key,
+          paidSales: 0,
+          paidCount: 0,
+          bookedSales: 0,
+          bookingsCount: 0,
+          completedCount: 0,
+        };
+        map.set(key, entry);
+      }
+      return entry;
+    };
+
+    for (const appt of appointments) {
+      if (['cancelled', 'no_show'].includes(appt.status)) continue;
+      const key = appt.appointment_date.slice(0, 7);
+      if (!key) continue;
+      const entry = ensure(key);
+      entry.bookingsCount += 1;
+      if (appt.status === 'completed') entry.completedCount += 1;
+      entry.bookedSales += appt.final_total_amount ?? parseAmount(appt.total_price);
+    }
+
+    for (const p of payments) {
+      if (p.status !== 'paid' || p.transaction_type === 'refund') continue;
+      const linkedMonth = p.appointment_id ? appointmentMonthById.get(p.appointment_id) : undefined;
+      const key = linkedMonth || manilaMonthPrefix(p.created_at);
+      if (!key) continue;
+      const entry = ensure(key);
+      entry.paidSales += Number(p.amount || 0);
+      entry.paidCount += 1;
+    }
+
+    return map;
+  }, [appointmentMonthById, appointments, payments]);
+
+  const getMonthSummary = (key: string) => {
+    const entry = salesByMonth.get(key);
+    const paidSales = entry?.paidSales ?? 0;
+    const paidCount = entry?.paidCount ?? 0;
+    const bookedSales = entry?.bookedSales ?? 0;
+    const bookingsCount = entry?.bookingsCount ?? 0;
+    const completedCount = entry?.completedCount ?? 0;
+    const sales = paidSales > 0 ? paidSales : bookedSales;
+    const source: 'paid' | 'booked' = paidSales > 0 ? 'paid' : 'booked';
+    const avg =
+      paidSales > 0 && paidCount > 0
+        ? Math.round(paidSales / paidCount)
+        : bookingsCount > 0
+          ? Math.round(bookedSales / bookingsCount)
+          : 0;
+    return {
+      monthKey: key,
+      shortLabel: formatMonthShort(key),
+      fullLabel: formatMonthFull(key),
+      sales,
+      paidSales,
+      bookedSales,
+      source,
+      bookingsCount,
+      completedCount,
+      avgTicket: avg,
+      isCurrentMonth: key === monthPrefix,
+    };
+  };
+
+  const currentMonthSales = getMonthSummary(monthPrefix);
+  const monthRevenue = currentMonthSales.sales;
+  const avgTicket = currentMonthSales.avgTicket;
+
+  // 6-Month Sales Series ending at `salesWindowEndMonth`
+  const monthlySalesSeries = useMemo(
+    () =>
+      Array.from({ length: 6 }, (_, idx) => {
+        const key = shiftMonthKey(salesWindowEndMonth, idx - 5);
+        const entry = salesByMonth.get(key);
+        const paidSales = entry?.paidSales ?? 0;
+        const paidCount = entry?.paidCount ?? 0;
+        const bookedSales = entry?.bookedSales ?? 0;
+        const bookingsCount = entry?.bookingsCount ?? 0;
+        const completedCount = entry?.completedCount ?? 0;
+        const sales = paidSales > 0 ? paidSales : bookedSales;
+        const source: 'paid' | 'booked' = paidSales > 0 ? 'paid' : 'booked';
+        const avg =
+          paidSales > 0 && paidCount > 0
+            ? Math.round(paidSales / paidCount)
+            : bookingsCount > 0
+              ? Math.round(bookedSales / bookingsCount)
+              : 0;
+        return {
+          monthKey: key,
+          shortLabel: formatMonthShort(key),
+          fullLabel: formatMonthFull(key),
+          sales,
+          paidSales,
+          bookedSales,
+          source,
+          bookingsCount,
+          completedCount,
+          avgTicket: avg,
+          isCurrentMonth: key === monthPrefix,
+        };
+      }),
+    [monthPrefix, salesByMonth, salesWindowEndMonth]
+  );
+
+  const maxMonthlySales = useMemo(
+    () => Math.max(...monthlySalesSeries.map((m) => m.sales), 1),
+    [monthlySalesSeries]
+  );
+
+  const sixMonthSalesTotal = useMemo(
+    () => monthlySalesSeries.reduce((sum, m) => sum + m.sales, 0),
+    [monthlySalesSeries]
+  );
+
+  const activeSalesMonth =
+    monthlySalesSeries.find((m) => m.monthKey === selectedSalesMonth) ??
+    monthlySalesSeries[monthlySalesSeries.length - 1];
+
+  const prevMonthKey = shiftMonthKey(activeSalesMonth.monthKey, -1);
+  const prevMonthEntry = salesByMonth.get(prevMonthKey);
+  const prevMonthSales = prevMonthEntry
+    ? prevMonthEntry.paidSales > 0
+      ? prevMonthEntry.paidSales
+      : prevMonthEntry.bookedSales
+    : 0;
+  const monthOverMonthPct =
+    prevMonthSales > 0
+      ? Math.round(((activeSalesMonth.sales - prevMonthSales) / prevMonthSales) * 100)
+      : null;
+
+  const canShiftSalesForward = salesWindowEndMonth < monthPrefix;
+
+  const shiftSalesWindow = (delta: number) => {
+    const nextEnd = shiftMonthKey(salesWindowEndMonth, delta);
+    const clampedEnd = nextEnd > monthPrefix ? monthPrefix : nextEnd;
+    setSalesWindowEndMonth(clampedEnd);
+    setSelectedSalesMonth(clampedEnd);
+  };
 
   const newClientsThisMonth = useMemo(
     () => clients.filter((item) => (item.created_at || '').startsWith(monthPrefix)).length,
@@ -456,13 +620,15 @@ export default function Dashboard() {
                 <Ionicons name="wallet-outline" size={16} color="#059669" />
               </View>
               <View style={[styles.kpiPill, { backgroundColor: '#ECFDF5' }]}>
-                <Text style={[styles.kpiPillText, { color: '#059669' }]}>Paid</Text>
+                <Text style={[styles.kpiPillText, { color: '#059669' }]}>
+                  {currentMonthSales.source === 'paid' ? 'Paid' : 'Booked'}
+                </Text>
               </View>
             </View>
             <Text style={styles.kpiValue} numberOfLines={1}>
               {money(monthRevenue)}
             </Text>
-            <Text style={styles.kpiLabel}>Monthly revenue</Text>
+            <Text style={styles.kpiLabel}>{currentMonthSales.shortLabel} sales</Text>
             <Text style={styles.kpiMeta} numberOfLines={1}>
               Avg {money(avgTicket)} / visit
             </Text>
@@ -516,6 +682,185 @@ export default function Dashboard() {
             </Text>
           </Pressable>
         </View>
+
+        {/* Monthly Sales Card (Per-Month Bar Chart + Breakdown) */}
+        <Card style={styles.chartCard}>
+          <View style={styles.chartHeader}>
+            <View style={{ flex: 1 }}>
+              <View style={styles.monthlyTitleRow}>
+                <Text style={styles.chartTitle}>Monthly sales</Text>
+                {monthOverMonthPct !== null ? (
+                  <View
+                    style={[
+                      styles.trendPill,
+                      {
+                        backgroundColor: monthOverMonthPct >= 0 ? '#ECFDF5' : '#FEF2F2',
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.trendPillText,
+                        { color: monthOverMonthPct >= 0 ? '#059669' : '#DC2626' },
+                      ]}
+                    >
+                      {monthOverMonthPct >= 0 ? '+' : ''}
+                      {monthOverMonthPct}% vs {formatMonthShort(prevMonthKey)}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={styles.monthlyHeroValue}>{money(activeSalesMonth.sales)}</Text>
+              <Text style={styles.monthlyHeroSub}>
+                {activeSalesMonth.fullLabel} · {activeSalesMonth.bookingsCount}{' '}
+                {activeSalesMonth.bookingsCount === 1 ? 'booking' : 'bookings'}
+                {activeSalesMonth.paidSales > 0 &&
+                activeSalesMonth.bookedSales > 0 &&
+                activeSalesMonth.paidSales !== activeSalesMonth.bookedSales
+                  ? ` · Booked ${money(activeSalesMonth.bookedSales)}`
+                  : ''}
+              </Text>
+            </View>
+            <View style={styles.monthNavGroup}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Previous 6 months"
+                onPress={() => shiftSalesWindow(-6)}
+                style={({ pressed }) => [styles.monthNavBtn, pressed && styles.pressed]}
+              >
+                <Ionicons name="chevron-back" size={15} color={colors.ink} />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Next 6 months"
+                disabled={!canShiftSalesForward}
+                onPress={() => shiftSalesWindow(6)}
+                style={({ pressed }) => [
+                  styles.monthNavBtn,
+                  !canShiftSalesForward && styles.monthNavBtnDisabled,
+                  pressed && canShiftSalesForward && styles.pressed,
+                ]}
+              >
+                <Ionicons
+                  name="chevron-forward"
+                  size={15}
+                  color={canShiftSalesForward ? colors.ink : colors.muted}
+                />
+              </Pressable>
+            </View>
+          </View>
+
+          {/* Tappable 6-Month Bar Chart */}
+          <View style={styles.barChartRow}>
+            {monthlySalesSeries.map((item) => {
+              const isSelected = item.monthKey === activeSalesMonth.monthKey;
+              const heightPct =
+                item.sales > 0 ? Math.max(Math.round((item.sales / maxMonthlySales) * 100), 14) : 6;
+              const shortVal =
+                item.sales >= 1000
+                  ? `${(item.sales / 1000).toFixed(item.sales >= 10000 ? 0 : 1)}k`
+                  : String(item.sales);
+              return (
+                <Pressable
+                  key={item.monthKey}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${item.fullLabel}: ${money(item.sales)}`}
+                  onPress={() => setSelectedSalesMonth(item.monthKey)}
+                  style={({ pressed }) => [styles.barCol, pressed && styles.pressed]}
+                >
+                  <Text
+                    style={[
+                      styles.barTopValue,
+                      isSelected && { color: colors.coral, fontWeight: '800' },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {item.sales > 0 ? shortVal : ''}
+                  </Text>
+                  <View style={styles.barTrack}>
+                    <View
+                      style={[
+                        styles.barFill,
+                        {
+                          height: `${heightPct}%`,
+                          backgroundColor:
+                            item.sales === 0
+                              ? '#E2E8F0'
+                              : isSelected
+                                ? colors.coral
+                                : colors.navy,
+                        },
+                      ]}
+                    />
+                  </View>
+                  <Text
+                    style={[
+                      styles.barDayLabel,
+                      isSelected && { color: colors.coral, fontWeight: '800' },
+                    ]}
+                  >
+                    {item.shortLabel}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {/* Per-Month Breakdown List */}
+          <View style={styles.monthlyList}>
+            {[...monthlySalesSeries].reverse().map((item) => {
+              const isSelected = item.monthKey === activeSalesMonth.monthKey;
+              return (
+                <Pressable
+                  key={item.monthKey}
+                  onPress={() => setSelectedSalesMonth(item.monthKey)}
+                  style={({ pressed }) => [
+                    styles.monthlyRow,
+                    isSelected && styles.monthlyRowActive,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View style={styles.monthlyRowLeft}>
+                    <Text
+                      style={[
+                        styles.monthlyRowMonth,
+                        isSelected && { color: colors.coral },
+                      ]}
+                    >
+                      {item.fullLabel}
+                    </Text>
+                    <Text style={styles.monthlyRowMeta}>
+                      {item.bookingsCount} {item.bookingsCount === 1 ? 'booking' : 'bookings'}
+                      {item.completedCount > 0 ? ` · ${item.completedCount} done` : ''}
+                    </Text>
+                  </View>
+                  <View style={styles.monthlyRowRight}>
+                    <Text
+                      style={[
+                        styles.monthlyRowAmount,
+                        isSelected && { color: colors.coral },
+                      ]}
+                    >
+                      {money(item.sales)}
+                    </Text>
+                    {item.avgTicket > 0 ? (
+                      <Text style={styles.monthlyRowAvg}>Avg {money(item.avgTicket)}</Text>
+                    ) : null}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <View style={styles.monthlyFooterRow}>
+            <Text style={styles.monthlyFooterText}>
+              6-month total: <Text style={styles.monthlyFooterStrong}>{money(sixMonthSalesTotal)}</Text>
+            </Text>
+            <Pressable onPress={() => router.push('/reports')}>
+              <Text style={styles.link}>Full report ›</Text>
+            </Pressable>
+          </View>
+        </Card>
 
         {/* Chart 1: 7-Day Activity Bar Chart */}
         <Card style={styles.chartCard}>
@@ -1081,8 +1426,113 @@ const styles = StyleSheet.create({
   },
   chartHeader: {
     flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  monthlyTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  trendPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+  },
+  trendPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  monthlyHeroValue: {
+    fontSize: 22,
+    lineHeight: 26,
+    fontWeight: '800',
+    color: colors.ink,
+    marginTop: 4,
+  },
+  monthlyHeroSub: {
+    fontSize: 11.5,
+    color: colors.muted,
+    marginTop: 2,
+  },
+  monthNavGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  monthNavBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  monthNavBtnDisabled: {
+    opacity: 0.4,
+  },
+  monthlyList: {
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
+    paddingTop: 8,
+    gap: 4,
+  },
+  monthlyRow: {
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    paddingVertical: 7,
+    paddingHorizontal: 9,
+    borderRadius: 9,
+  },
+  monthlyRowActive: {
+    backgroundColor: colors.coralSoft,
+  },
+  monthlyRowLeft: {
+    flex: 1,
+    gap: 1,
+  },
+  monthlyRowMonth: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  monthlyRowMeta: {
+    fontSize: 10.5,
+    color: colors.muted,
+  },
+  monthlyRowRight: {
+    alignItems: 'flex-end',
+    gap: 1,
+  },
+  monthlyRowAmount: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: colors.ink,
+  },
+  monthlyRowAvg: {
+    fontSize: 10,
+    color: colors.muted,
+  },
+  monthlyFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
+    paddingTop: 10,
+  },
+  monthlyFooterText: {
+    fontSize: 12,
+    color: colors.muted,
+  },
+  monthlyFooterStrong: {
+    fontWeight: '800',
+    color: colors.ink,
   },
   chartTitle: {
     fontSize: 14,
