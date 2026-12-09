@@ -324,7 +324,11 @@ export function CustomerBookingPage() {
   const [calendarMonth, setCalendarMonth] = useState(() => { const [year, month] = philippinesTodayKey().split("-").map(Number); return new Date(Date.UTC(year, month - 1, 1)) })
   const [time, setTime] = useState("")
   const [bookedTimes, setBookedTimes] = useState<BookedTime[]>([])
+  const [bookedTimesByDate, setBookedTimesByDate] = useState<Record<string, BookedTime[]>>({})
+  const [bookedTimesLoadedDateKey, setBookedTimesLoadedDateKey] = useState<string>("")
   const [bookingTimesLoading, setBookingTimesLoading] = useState(false)
+  const autoSkippedDatesRef = useRef<Set<string>>(new Set())
+  const manualDateSelectionRef = useRef(false)
   const [availabilityNow, setAvailabilityNow] = useState(() => new Date())
   const [details, setDetails] = useState({ name: "", email: "", phone: "", address: "", note: "" })
   const [pegImage, setPegImage] = useState<string>("")
@@ -947,11 +951,12 @@ export function CustomerBookingPage() {
     if (closingMinutes <= openingMinutes) return []
     const requiredMinutes = Math.max(bookingSlotSize, totalDurationMinutes) + bookingBufferMinutes
     const earliestTime = dateKey === todayKey ? currentMinutes + minimumNoticeHours * 60 : openingMinutes
-    // `bookedTimes` is loaded for the currently selected date only. Do not use
-    // today's bookings while calculating availability for every other date in
-    // the calendar, otherwise a fully booked today makes future dates appear
-    // unavailable too.
-    const bookedTimesForDate = dateKey === selectedDateKey ? bookedTimes : []
+    // Use the per-date booked-times cache so dates already fetched and found
+    // fully booked never falsely appear available again when checking other dates.
+    const bookedTimesForDate =
+      dateKey === bookedTimesLoadedDateKey
+        ? bookedTimes
+        : (bookedTimesByDate[dateKey] ?? [])
     const slots: string[] = []
     for (let start = openingMinutes; start + requiredMinutes <= closingMinutes; start += bookingSlotSize) {
       if (start < earliestTime) continue
@@ -962,13 +967,35 @@ export function CustomerBookingPage() {
     }
     return slots
   }
-  const availableTimeSlots = useMemo(() => availableSlotsForDate(selectedDateKey), [availabilityBreaks, bookingBufferMinutes, bookingSlotSize, bookedTimes, currentMinutes, minimumNoticeHours, schedule, selectedDateKey, selectedServices, timeOffRules, todayKey, totalDurationMinutes])
+  const isBookedTimesReady = !supabase || !profile?.id || (!bookingTimesLoading && bookedTimesLoadedDateKey === selectedDateKey)
+  const availableTimeSlots = useMemo(() => availableSlotsForDate(selectedDateKey), [availabilityBreaks, bookingBufferMinutes, bookingSlotSize, bookedTimes, bookedTimesByDate, bookedTimesLoadedDateKey, currentMinutes, minimumNoticeHours, schedule, selectedDateKey, selectedServices, timeOffRules, todayKey, totalDurationMinutes])
 
   useEffect(() => {
-    if (step !== 2 || bookingDataLoading || bookingTimesLoading || availableTimeSlots.length > 0) return
+    autoSkippedDatesRef.current.clear()
+  }, [selectedServices, totalDurationMinutes])
+
+  useEffect(() => {
+    if (step !== 2) {
+      manualDateSelectionRef.current = false
+      autoSkippedDatesRef.current.clear()
+    }
+  }, [step])
+
+  useEffect(() => {
+    if (
+      step !== 2 ||
+      bookingDataLoading ||
+      !isBookedTimesReady ||
+      manualDateSelectionRef.current ||
+      availableTimeSlots.length > 0
+    ) return
+
+    autoSkippedDatesRef.current.add(selectedDateKey)
+    if (autoSkippedDatesRef.current.size >= 14) return
 
     for (let offset = 1; offset <= maximumBookingDays; offset += 1) {
       const candidateKey = addDaysToKey(todayKey, offset)
+      if (candidateKey === selectedDateKey || autoSkippedDatesRef.current.has(candidateKey)) continue
       if (availableSlotsForDate(candidateKey).length === 0) continue
 
       const [year, month] = candidateKey.split("-").map(Number)
@@ -977,7 +1004,7 @@ export function CustomerBookingPage() {
       setCalendarMonth(new Date(Date.UTC(year, month - 1, 1)))
       break
     }
-  }, [availableTimeSlots.length, bookingDataLoading, bookingTimesLoading, maximumBookingDays, schedule, bookedTimes, bookingBufferMinutes, bookingSlotSize, minimumNoticeHours, step, todayKey, totalDurationMinutes])
+  }, [availableTimeSlots.length, bookingDataLoading, isBookedTimesReady, maximumBookingDays, schedule, bookedTimes, bookedTimesByDate, bookedTimesLoadedDateKey, bookingBufferMinutes, bookingSlotSize, minimumNoticeHours, selectedDateKey, step, todayKey, totalDurationMinutes])
 
   const isSelectedDateClosed = useMemo(() => {
     if (!schedule.length) return false
@@ -1188,6 +1215,7 @@ export function CustomerBookingPage() {
     const loadBookedTimes = async () => {
       if (!supabase || !profile?.id || !selectedDateKey) {
         setBookedTimes([])
+        setBookedTimesLoadedDateKey(selectedDateKey)
         return
       }
       setBookingTimesLoading(true)
@@ -1197,9 +1225,15 @@ export function CustomerBookingPage() {
           p_appointment_date: selectedDateKey,
         })
         if (!active) return
-        setBookedTimes(error ? [] : ((data ?? []) as BookedTime[]))
+        const nextBooked = error ? [] : ((data ?? []) as BookedTime[])
+        setBookedTimes(nextBooked)
+        setBookedTimesByDate((prev) => ({ ...prev, [selectedDateKey]: nextBooked }))
+        setBookedTimesLoadedDateKey(selectedDateKey)
       } catch {
-        if (active) setBookedTimes([])
+        if (active) {
+          setBookedTimes([])
+          setBookedTimesLoadedDateKey(selectedDateKey)
+        }
       } finally {
         if (active) setBookingTimesLoading(false)
       }
@@ -1973,6 +2007,7 @@ export function CustomerBookingPage() {
                         className={`calendar-day ${day.currentMonth ? "" : "outside-month"} ${selectedDateKey === day.key ? "selected" : ""} ${day.key === todayKey ? "today" : ""}`}
                         disabled={disabled}
                         onClick={() => {
+                          manualDateSelectionRef.current = true
                           setSelectedDateKey(day.key)
                           setTime("")
                         }}
@@ -1992,7 +2027,7 @@ export function CustomerBookingPage() {
                   </small>
                 </div>
                 <div className="time-grid">
-                  {bookingTimesLoading ? <p className="time-empty">Checking availability…</p> : availableTimeSlots.length ? availableTimeSlots.map((slot) => (
+                  {!isBookedTimesReady ? <p className="time-empty">Checking availability…</p> : availableTimeSlots.length ? availableTimeSlots.map((slot) => (
                     <button
                       key={slot}
                       className={`time-option ${time === slot ? "selected" : ""}`}
